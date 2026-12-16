@@ -1,0 +1,6 @@
+{
+  "name": "DroidBridge",
+  "description": "Install APKs directly from one Android phone to another over USB OTG using pure-Kotlin ADB.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
