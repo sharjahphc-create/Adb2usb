@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -57,7 +58,8 @@ fun ConnectionPanel(
     connectionState: ConnectionUiState,
     rsaKeyFingerprint: String,
     onRequestPermission: (UsbAdbDevice) -> Unit,
-    onConnect: (UsbAdbDevice) -> Unit,
+    onConnectUsb: (UsbAdbDevice) -> Unit,
+    onReconnectWifi: (String) -> Unit,
     onCancelConnect: () -> Unit,
     onDisconnect: () -> Unit,
     onScanUsb: () -> Unit,
@@ -75,7 +77,7 @@ fun ConnectionPanel(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -92,32 +94,31 @@ fun ConnectionPanel(
 
             BridgeDiagramRow(connectionState = connectionState)
 
-            // Device telemetry strip when a USB ADB interface is known
-            val detectedDevice = connectionState.usbDeviceOrNull()
-            if (detectedDevice != null) {
+            // Telemetry strip for active USB or Wi-Fi endpoint
+            val detectedUsb = connectionState.usbDeviceOrNull()
+            val connectedState = connectionState as? ConnectionUiState.Connected
+            if (detectedUsb != null || connectedState != null) {
                 DeviceTelemetryStrip(
-                    usbDevice = detectedDevice,
-                    connectedBannerModel = (connectionState as? ConnectionUiState.Connected)
-                        ?.session?.banner?.displayTitle,
-                    negotiatedMaxData = (connectionState as? ConnectionUiState.Connected)
-                        ?.session?.maxPayloadSize,
+                    usbDevice = detectedUsb,
+                    wifiEndpoint = connectedState?.wifiEndpoint,
+                    connectedBannerModel = connectedState?.session?.banner?.displayTitle,
+                    negotiatedMaxData = connectedState?.session?.maxPayloadSize,
                 )
             }
 
-            // Contextual guidance & action area per state
             when (connectionState) {
                 ConnectionUiState.UsbHostUnsupported -> {
                     StatusCallout(
                         icon = Icons.Rounded.ErrorOutline,
-                        accentColor = statusColors.error,
-                        containerColor = statusColors.errorContainer,
+                        accentColor = statusColors.warning,
+                        containerColor = statusColors.warningContainer,
                         title = stringResource(R.string.status_usb_unsupported),
                         body = stringResource(R.string.usb_host_unsupported_body),
                     )
                 }
 
                 is ConnectionUiState.NoDevice -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             text = stringResource(R.string.empty_usb_title),
                             style = MaterialTheme.typography.titleSmall,
@@ -178,7 +179,7 @@ fun ConnectionPanel(
 
                 is ConnectionUiState.ReadyToConnect -> {
                     Button(
-                        onClick = { onConnect(connectionState.usbDevice) },
+                        onClick = { onConnectUsb(connectionState.usbDevice) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -205,9 +206,11 @@ fun ConnectionPanel(
                             strokeWidth = 2.5.dp,
                         )
                         Text(
-                            text = stringResource(R.string.status_connecting),
+                            text = "${stringResource(R.string.status_connecting)} (${connectionState.label})…",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
                         OutlinedButton(
@@ -259,7 +262,15 @@ fun ConnectionPanel(
                             }
                         } else {
                             Button(
-                                onClick = { onConnect(connectionState.usbDevice) },
+                                onClick = {
+                                    when {
+                                        connectionState.usbDevice != null ->
+                                            onConnectUsb(connectionState.usbDevice)
+                                        connectionState.wifiTarget != null ->
+                                            onReconnectWifi(connectionState.wifiTarget)
+                                        else -> onScanUsb()
+                                    }
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(48.dp)
@@ -323,8 +334,11 @@ fun ConnectionPanel(
                     )
                     Button(
                         onClick = {
-                            val dev = connectionState.usbDevice
-                            if (dev != null) onConnect(dev) else onScanUsb()
+                            when {
+                                connectionState.usbDevice != null -> onConnectUsb(connectionState.usbDevice)
+                                connectionState.wifiTarget != null -> onReconnectWifi(connectionState.wifiTarget)
+                                else -> onScanUsb()
+                            }
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -375,6 +389,10 @@ fun ConnectionPanel(
 @Composable
 private fun BridgeDiagramRow(connectionState: ConnectionUiState) {
     val statusColors = LocalStatusColors.current
+    val isWireless = (connectionState as? ConnectionUiState.Connected)?.isWireless == true ||
+        (connectionState as? ConnectionUiState.Connecting)?.wifiTarget != null ||
+        (connectionState as? ConnectionUiState.Unauthorized)?.wifiTarget != null
+
     val targetLineColor = when (connectionState) {
         is ConnectionUiState.Connected -> statusColors.success
         is ConnectionUiState.Unauthorized -> statusColors.warning
@@ -393,8 +411,8 @@ private fun BridgeDiagramRow(connectionState: ConnectionUiState) {
 
     val targetDeviceLabel = when (connectionState) {
         is ConnectionUiState.Connected -> connectionState.session.banner.displayTitle
-        is ConnectionUiState.Unauthorized -> connectionState.usbDevice.displayName
-        is ConnectionUiState.Connecting -> connectionState.usbDevice.displayName
+        is ConnectionUiState.Unauthorized -> connectionState.label
+        is ConnectionUiState.Connecting -> connectionState.label
         is ConnectionUiState.ReadyToConnect -> connectionState.usbDevice.displayName
         is ConnectionUiState.PermissionRequired -> connectionState.usbDevice.displayName
         else -> stringResource(R.string.label_phone_b)
@@ -425,13 +443,15 @@ private fun BridgeDiagramRow(connectionState: ConnectionUiState) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .width(20.dp)
+                            .width(18.dp)
                             .height(2.dp)
                             .background(lineColor),
                     )
                     Icon(
-                        imageVector = Icons.Rounded.Usb,
-                        contentDescription = stringResource(R.string.cd_usb_link),
+                        imageVector = if (isWireless) Icons.Rounded.Wifi else Icons.Rounded.Usb,
+                        contentDescription = stringResource(
+                            if (isWireless) R.string.cd_wifi_link else R.string.cd_usb_link,
+                        ),
                         tint = lineColor,
                         modifier = Modifier
                             .padding(horizontal = 4.dp)
@@ -439,13 +459,13 @@ private fun BridgeDiagramRow(connectionState: ConnectionUiState) {
                     )
                     Box(
                         modifier = Modifier
-                            .width(20.dp)
+                            .width(18.dp)
                             .height(2.dp)
                             .background(lineColor),
                     )
                 }
                 Text(
-                    text = stringResource(R.string.label_otg_cable),
+                    text = stringResource(if (isWireless) R.string.label_wifi_tcp else R.string.label_otg_cable),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -506,7 +526,8 @@ private fun BridgeNode(
 
 @Composable
 private fun DeviceTelemetryStrip(
-    usbDevice: UsbAdbDevice,
+    usbDevice: UsbAdbDevice?,
+    wifiEndpoint: String?,
     connectedBannerModel: String?,
     negotiatedMaxData: Int?,
 ) {
@@ -520,16 +541,21 @@ private fun DeviceTelemetryStrip(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                text = buildString {
-                    append(usbDevice.vidPid)
-                    append("  •  ")
-                    append(usbDevice.endpointSummary)
-                },
-                style = MaterialTheme.typography.labelSmall,
-                fontFamily = JetBrainsMonoFontFamily,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            if (usbDevice != null) {
+                Text(
+                    text = "${usbDevice.vidPid}  •  ${usbDevice.endpointSummary}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            } else if (wifiEndpoint != null) {
+                Text(
+                    text = "Wi-Fi TCP endpoint: $wifiEndpoint",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
             if (connectedBannerModel != null && negotiatedMaxData != null) {
                 Text(
                     text = "ADB target: $connectedBannerModel  •  maxdata=$negotiatedMaxData B",
@@ -551,8 +577,8 @@ fun ConnectionStatusChip(
     val (labelRes, dotColor, bgColor) = when (connectionState) {
         ConnectionUiState.UsbHostUnsupported -> Triple(
             R.string.status_usb_unsupported,
-            statusColors.error,
-            statusColors.errorContainer,
+            statusColors.warning,
+            statusColors.warningContainer,
         )
         is ConnectionUiState.NoDevice -> Triple(
             R.string.status_no_device,
@@ -580,7 +606,7 @@ fun ConnectionStatusChip(
             statusColors.warningContainer,
         )
         is ConnectionUiState.Connected -> Triple(
-            R.string.status_connected,
+            if (connectionState.isWireless) R.string.status_connected_wifi else R.string.status_connected,
             statusColors.success,
             statusColors.successContainer,
         )
@@ -608,7 +634,7 @@ fun ConnectionStatusChip(
         ) {
             if (connectionState is ConnectionUiState.Connected) {
                 Icon(
-                    imageVector = Icons.Rounded.CheckCircle,
+                    imageVector = if (connectionState.isWireless) Icons.Rounded.Wifi else Icons.Rounded.CheckCircle,
                     contentDescription = null,
                     tint = dotColor,
                     modifier = Modifier.size(14.dp),

@@ -33,7 +33,6 @@ class AdbProtocolAndClientTest {
         val raw = header.toByteArray()
 
         assertEquals(24, raw.size)
-        // Little-endian "CNXN" bytes are C, N, X, N
         assertEquals('C'.code.toByte(), raw[0])
         assertEquals('N'.code.toByte(), raw[1])
         assertEquals('X'.code.toByte(), raw[2])
@@ -54,13 +53,11 @@ class AdbProtocolAndClientTest {
             val pair1 = manager1.getOrCreateKeyPair()
             val pubKey = pair1.public as RSAPublicKey
 
-            // Reloading from disk returns the identical persisted keypair
             val manager2 = AdbKeyManager(tempDir)
             val pair2 = manager2.getOrCreateKeyPair()
             assertArrayEquals(pair1.public.encoded, pair2.public.encoded)
             assertArrayEquals(pair1.private.encoded, pair2.private.encoded)
 
-            // Verify 524-byte AOSP RSAPublicKey struct layout
             val struct = AdbKeyManager.encodeAndroidRsaPublicKeyStruct(pubKey)
             assertEquals(524, struct.size)
 
@@ -81,19 +78,16 @@ class AdbProtocolAndClientTest {
             val expectedRr = BigInteger.ONE.shiftLeft(2048).pow(2).mod(pubKey.modulus)
             assertEquals(expectedRr, decodedRr)
 
-            // Verify n0 * n0Inv == -1 (mod 2^32)
             val r32 = BigInteger.ONE.shiftLeft(32)
             val n0 = pubKey.modulus.mod(r32)
             val product = n0.multiply(BigInteger.valueOf(n0Inv)).mod(r32)
             assertEquals(r32.subtract(BigInteger.ONE), product)
 
-            // Verify formatted payload is "<base64> droidbridge@android\0"
             val payloadBytes = manager1.getAndroidPublicKeyPayload()
             assertEquals(0.toByte(), payloadBytes.last())
             val payloadStr = payloadBytes.dropLast(1).toByteArray().decodeToString()
             assertTrue(payloadStr.endsWith(" droidbridge@android"))
 
-            // Verify RSA signature over 20-byte token matches adbd RSA_verify(NID_sha1, token, 20)
             val token = ByteArray(20) { (it + 1).toByte() }
             val sig = manager1.signToken(token)
             assertEquals(256, sig.size)
@@ -113,16 +107,10 @@ class AdbProtocolAndClientTest {
         try {
             val keyManager = AdbKeyManager(tempDir)
             val transport = InMemoryAdbPipeTransport()
-            val logs = mutableListOf<String>()
-            val client = AdbClient(transport, keyManager) { level, tag, msg ->
-                logs.add("[$level/$tag] $msg")
-            }
+            val client = AdbClient(transport, keyManager) { _, _, _ -> }
 
-            // Simulate Phone B adbd responding to CNXN -> AUTH(TOKEN) -> AUTH(TOKEN) -> CNXN
-            val token1 = ByteArray(20) { 0x11 }
-            val token2 = ByteArray(20) { 0x22 }
-            transport.enqueueIncoming(AdbMessage(AdbProtocol.A_AUTH, AdbProtocol.AUTH_TOKEN, 0, token1))
-            transport.enqueueIncoming(AdbMessage(AdbProtocol.A_AUTH, AdbProtocol.AUTH_TOKEN, 0, token2))
+            transport.enqueueIncoming(AdbMessage(AdbProtocol.A_AUTH, AdbProtocol.AUTH_TOKEN, 0, ByteArray(20) { 0x11 }))
+            transport.enqueueIncoming(AdbMessage(AdbProtocol.A_AUTH, AdbProtocol.AUTH_TOKEN, 0, ByteArray(20) { 0x22 }))
             transport.enqueueIncoming(
                 AdbMessage(
                     command = AdbProtocol.A_CNXN,
@@ -144,7 +132,6 @@ class AdbProtocolAndClientTest {
             assertEquals(AdbProtocol.A_AUTH, transport.sentMessages[2].command)
             assertEquals(AdbProtocol.AUTH_RSAPUBLICKEY, transport.sentMessages[2].arg0)
 
-            // Now test streaming APK install (40 KB -> multiple 16 KB WRTE chunks)
             val fakeApkBytes = ByteArray(40_000) { (it * 31 and 0xFF).toByte() }
             val receivedApk = ByteArrayOutputStream()
             val remoteStreamId = 77
@@ -154,27 +141,16 @@ class AdbProtocolAndClientTest {
                     AdbProtocol.A_OPEN -> {
                         val dest = msg.payload.decodeToString().trimEnd('\u0000')
                         assertEquals("exec:cmd package install -S 40000", dest)
-                        transport.enqueueIncoming(
-                            AdbMessage(AdbProtocol.A_OKAY, remoteStreamId, msg.arg0),
-                        )
+                        transport.enqueueIncoming(AdbMessage(AdbProtocol.A_OKAY, remoteStreamId, msg.arg0))
                     }
                     AdbProtocol.A_WRTE -> {
                         receivedApk.write(msg.payload)
-                        transport.enqueueIncoming(
-                            AdbMessage(AdbProtocol.A_OKAY, remoteStreamId, msg.arg0),
-                        )
+                        transport.enqueueIncoming(AdbMessage(AdbProtocol.A_OKAY, remoteStreamId, msg.arg0))
                         if (receivedApk.size() == fakeApkBytes.size) {
                             transport.enqueueIncoming(
-                                AdbMessage(
-                                    AdbProtocol.A_WRTE,
-                                    remoteStreamId,
-                                    msg.arg0,
-                                    "Success\n".toByteArray(Charsets.UTF_8),
-                                ),
+                                AdbMessage(AdbProtocol.A_WRTE, remoteStreamId, msg.arg0, "Success\n".toByteArray()),
                             )
-                            transport.enqueueIncoming(
-                                AdbMessage(AdbProtocol.A_CLSE, remoteStreamId, msg.arg0),
-                            )
+                            transport.enqueueIncoming(AdbMessage(AdbProtocol.A_CLSE, remoteStreamId, msg.arg0))
                         }
                     }
                 }
@@ -193,6 +169,116 @@ class AdbProtocolAndClientTest {
             assertArrayEquals(fakeApkBytes, receivedApk.toByteArray())
             assertTrue(progressEvents.any { it.phase == InstallPhase.STREAMING_APK })
             assertTrue(progressEvents.any { it.phase == InstallPhase.VERIFYING_ON_DEVICE })
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun shellTcpIpSplitInstallAndPackageManagerWorkEndToEnd() = runTest {
+        val tempDir = createTempDirectory("adb_features_test").toFile()
+        try {
+            val keyManager = AdbKeyManager(tempDir)
+            val transport = InMemoryAdbPipeTransport()
+            val client = AdbClient(transport, keyManager) { _, _, _ -> }
+
+            transport.enqueueIncoming(
+                AdbMessage(
+                    AdbProtocol.A_CNXN,
+                    AdbProtocol.VERSION_SKIP_CHECKSUM,
+                    262144,
+                    "device::ro.product.model=Pixel 9\u0000".toByteArray(),
+                ),
+            )
+            client.connect()
+
+            // Verify shell + RemotePackageManager + tcpip + split install
+            val writtenSplits = mutableMapOf<String, ByteArrayOutputStream>()
+            var activeSplitName: String? = null
+            var activeExpectedBytes = 0
+            var nextRemoteId = 100
+
+            transport.onOutgoing = { msg ->
+                when (msg.command) {
+                    AdbProtocol.A_OPEN -> {
+                        val rid = nextRemoteId++
+                        val service = msg.payload.decodeToString().trimEnd('\u0000')
+                        transport.enqueueIncoming(AdbMessage(AdbProtocol.A_OKAY, rid, msg.arg0))
+                        when {
+                            service == "shell:pm list packages -3 -f" -> {
+                                val out = "package:/data/app/base.apk=com.example.demo\npackage:/data/app/two.apk=org.sample.app\n"
+                                transport.enqueueIncoming(AdbMessage(AdbProtocol.A_WRTE, rid, msg.arg0, out.toByteArray()))
+                                transport.enqueueIncoming(AdbMessage(AdbProtocol.A_CLSE, rid, msg.arg0))
+                            }
+                            service == "tcpip:5555" -> {
+                                val out = "restarting in TCP mode port: 5555\n"
+                                transport.enqueueIncoming(AdbMessage(AdbProtocol.A_WRTE, rid, msg.arg0, out.toByteArray()))
+                                transport.enqueueIncoming(AdbMessage(AdbProtocol.A_CLSE, rid, msg.arg0))
+                            }
+                            service.startsWith("shell:cmd package install-create -S ") -> {
+                                val out = "Success: created install session [987654]\n"
+                                transport.enqueueIncoming(AdbMessage(AdbProtocol.A_WRTE, rid, msg.arg0, out.toByteArray()))
+                                transport.enqueueIncoming(AdbMessage(AdbProtocol.A_CLSE, rid, msg.arg0))
+                            }
+                            service.startsWith("exec:cmd package install-write -S ") -> {
+                                val parts = service.split(' ')
+                                activeExpectedBytes = parts[4].toInt()
+                                val splitName = parts[6]
+                                activeSplitName = splitName
+                                writtenSplits[splitName] = ByteArrayOutputStream()
+                            }
+                            service == "shell:cmd package install-commit 987654" -> {
+                                transport.enqueueIncoming(AdbMessage(AdbProtocol.A_WRTE, rid, msg.arg0, "Success\n".toByteArray()))
+                                transport.enqueueIncoming(AdbMessage(AdbProtocol.A_CLSE, rid, msg.arg0))
+                            }
+                        }
+                    }
+                    AdbProtocol.A_WRTE -> {
+                        val name = activeSplitName!!
+                        val buf = writtenSplits[name]!!
+                        buf.write(msg.payload)
+                        transport.enqueueIncoming(AdbMessage(AdbProtocol.A_OKAY, msg.arg1, msg.arg0))
+                        if (buf.size() >= activeExpectedBytes) {
+                            transport.enqueueIncoming(
+                                AdbMessage(AdbProtocol.A_WRTE, msg.arg1, msg.arg0, "Success: streamed $activeExpectedBytes bytes\n".toByteArray()),
+                            )
+                            transport.enqueueIncoming(AdbMessage(AdbProtocol.A_CLSE, msg.arg1, msg.arg0))
+                        }
+                    }
+                }
+            }
+
+            // 1. Remote package listing
+            val packages = RemotePackageManager.listPackages(client, RemotePackageFilter.USER_APPS)
+            assertEquals(2, packages.size)
+            assertEquals("com.example.demo", packages[0].packageName)
+            assertEquals("org.sample.app", packages[1].packageName)
+
+            // 2. TCP/IP wireless switch
+            val tcpOut = client.enableTcpIp(5555).trim()
+            assertEquals("restarting in TCP mode port: 5555", tcpOut)
+
+            // 3. Split-APK staged installation
+            val baseBytes = ByteArray(2048) { 0x1A }
+            val splitBytes = ByteArray(1024) { 0x2B }
+            val splitOutcome = client.installSplitApks(
+                parts = listOf(
+                    SplitApkPart("base.apk", baseBytes.size.toLong()) { ByteArrayInputStream(baseBytes) },
+                    SplitApkPart("split_arm64.apk", splitBytes.size.toLong()) { ByteArrayInputStream(splitBytes) },
+                ),
+                onProgress = {},
+            )
+            assertTrue(splitOutcome.succeeded)
+            assertEquals("Success", splitOutcome.rawOutput)
+            assertArrayEquals(baseBytes, writtenSplits["base.apk"]?.toByteArray())
+            assertArrayEquals(splitBytes, writtenSplits["split_arm64.apk"]?.toByteArray())
+
+            // 4. Wi-Fi IP parser
+            val sampleIpOut = """
+                22: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP>
+                    inet 192.168.43.108/24 brd 192.168.43.255 scope global wlan0
+            """.trimIndent()
+            assertEquals("192.168.43.108", AdbClient.parseIpv4Address(sampleIpOut))
         } finally {
             tempDir.deleteRecursively()
         }
@@ -256,7 +342,6 @@ class AdbProtocolAndClientTest {
 
             transport.enqueueIncoming(AdbMessage(AdbProtocol.A_AUTH, AdbProtocol.AUTH_TOKEN, 0, ByteArray(20)))
             transport.enqueueIncoming(AdbMessage(AdbProtocol.A_AUTH, AdbProtocol.AUTH_TOKEN, 0, ByteArray(20)))
-            // Third AUTH_TOKEN indicates Phone B declined authorization
             transport.enqueueIncoming(AdbMessage(AdbProtocol.A_AUTH, AdbProtocol.AUTH_TOKEN, 0, ByteArray(20)))
 
             try {
@@ -281,7 +366,6 @@ class AdbProtocolAndClientTest {
         }
 
         override fun writeMessage(message: AdbMessage, timeoutMs: Int) {
-            // Round-trip through real header bytes to verify framing on every message
             val header = AdbHeader.parse(message.toHeader().toByteArray())
             assertTrue(header.isValidMagic())
             sentMessages.add(message)

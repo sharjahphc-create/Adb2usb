@@ -6,6 +6,8 @@ import java.io.InputStream
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 enum class AdbLogLevel { INFO, TX, RX, WARN, ERROR }
 
@@ -39,11 +41,18 @@ data class ApkInstallOutcome(
     val durationMs: Long,
 )
 
+data class SplitApkPart(
+    val name: String,
+    val sizeBytes: Long,
+    val openStream: () -> InputStream,
+)
+
 class AdbUnauthorizedException(message: String) : AdbIoException(message)
 
 /**
- * Pure-Kotlin ADB client supporting USB handshake (CNXN/AUTH) and streaming APK installation
- * via `exec:cmd package install -S <size>`.
+ * Pure-Kotlin ADB client supporting USB & TCP handshake (CNXN/AUTH), shell commands,
+ * `tcpip:<port>` wireless switching, single-APK streaming (`exec:cmd package install -S <size>`),
+ * and multi-APK / split-APK streaming (`install-create` / `install-write` / `install-commit`).
  */
 class AdbClient(
     private val transport: AdbTransport,
@@ -52,6 +61,7 @@ class AdbClient(
 ) : Closeable {
 
     private val nextLocalId = AtomicInteger(1)
+    private val sessionMutex = Mutex()
 
     @Volatile
     var sessionInfo: AdbSessionInfo? = null
@@ -65,14 +75,11 @@ class AdbClient(
 
     /**
      * Executes the ADB CNXN + AUTH handshake.
-     *
-     * Calls [onAwaitingAuthorization] as soon as our RSA public key is sent to Phone B and we are
-     * waiting for the user to tap "Allow" on Phone B's USB debugging prompt.
      */
     suspend fun connect(
         authWaitTimeoutMs: Long = 60_000L,
         onAwaitingAuthorization: () -> Unit = {},
-    ): AdbSessionInfo {
+    ): AdbSessionInfo = sessionMutex.withLock {
         val cnxnPayload = AdbProtocol.HOST_BANNER.toByteArray(Charsets.UTF_8)
         val cnxnMsg = AdbMessage(
             command = AdbProtocol.A_CNXN,
@@ -84,7 +91,7 @@ class AdbClient(
         logger.log(
             AdbLogLevel.TX,
             TAG_ADB,
-            "CNXN version=0x${AdbProtocol.VERSION_1_0_0.toString(16)} maxdata=${AdbProtocol.MAX_DATA_ADVERTISED}",
+            "CNXN (${transport.description}) version=0x${AdbProtocol.VERSION_1_0_0.toString(16)} maxdata=${AdbProtocol.MAX_DATA_ADVERTISED}",
         )
         transport.writeMessage(cnxnMsg)
 
@@ -98,7 +105,6 @@ class AdbClient(
             currentCoroutineContext().ensureActive()
 
             val msg = try {
-                // During CNXN/AUTH, modern adbd may already send 0x01000001 packets with checksum=0.
                 transport.readMessage(timeoutMs = 1_000, validateChecksum = false)
             } catch (_: AdbReadTimeoutException) {
                 val now = System.currentTimeMillis()
@@ -110,14 +116,14 @@ class AdbClient(
                             "Authorization timed out — Phone B did not approve USB debugging",
                         )
                         throw AdbUnauthorizedException(
-                            "Phone B did not authorize USB debugging in time. Tap Allow on Phone B and retry.",
+                            "Phone B did not authorize debugging in time. Tap Allow on Phone B and retry.",
                         )
                     }
                     continue
                 }
                 if (now - handshakeStartMs >= initialTimeoutMs) {
                     throw AdbReadTimeoutException(
-                        "No ADB response from Phone B. Make sure USB Debugging is enabled and cable supports data.",
+                        "No ADB response from Phone B. Make sure USB Debugging is enabled.",
                     )
                 }
                 continue
@@ -145,7 +151,7 @@ class AdbClient(
                         TAG_ADB,
                         "Connected to ${banner.displayTitle} (proto=0x${remoteVersion.toString(16)}, maxdata=${info.maxPayloadSize})",
                     )
-                    return info
+                    return@withLock info
                 }
 
                 AdbProtocol.A_AUTH -> {
@@ -192,20 +198,18 @@ class AdbClient(
                         authDeadlineMs = System.currentTimeMillis() + authWaitTimeoutMs
                         onAwaitingAuthorization()
                     } else {
-                        // Phone B rejected or resent a token after public key (e.g., user tapped Cancel)
                         logger.log(
                             AdbLogLevel.WARN,
                             TAG_ADB,
                             "Phone B rejected authorization or re-challenged AUTH_TOKEN",
                         )
                         throw AdbUnauthorizedException(
-                            "USB debugging authorization was declined on Phone B.",
+                            "Debugging authorization was declined on Phone B.",
                         )
                     }
                 }
 
                 AdbProtocol.A_CLSE -> {
-                    // Ignore stale CLSE from a previously interrupted session before CNXN completes
                     logger.log(AdbLogLevel.INFO, TAG_ADB, "Ignoring stale CLSE during handshake")
                 }
 
@@ -218,41 +222,252 @@ class AdbClient(
                 }
             }
         }
+        @Suppress("UNREACHABLE_CODE")
+        error("Unreachable")
     }
 
     /**
-     * Streams an APK directly to Phone B via `exec:cmd package install -S <apkSize>` and returns
-     * the exact verbatim output from Android's package manager.
+     * Runs a non-interactive ADB shell command (`shell:<command>`) and returns its verbatim output.
+     */
+    suspend fun executeShellCommand(
+        command: String,
+        timeoutMs: Long = 30_000L,
+    ): String = sessionMutex.withLock {
+        executeServiceLocked(
+            service = "shell:$command",
+            timeoutMs = timeoutMs,
+            logTag = TAG_SHELL,
+        )
+    }
+
+    /**
+     * Instructs Phone B's `adbd` to restart in Wireless TCP/IP mode on [port] (`tcpip:<port>`).
+     */
+    suspend fun enableTcpIp(port: Int = 5555): String = sessionMutex.withLock {
+        require(port in 1..65535) { "Invalid TCP port: $port" }
+        executeServiceLocked(
+            service = "tcpip:$port",
+            timeoutMs = 10_000L,
+            logTag = TAG_ADB,
+        )
+    }
+
+    /**
+     * Attempts to detect Phone B's current Wi-Fi IPv4 address via ADB shell.
+     */
+    suspend fun detectDeviceWifiIp(): String? {
+        val output = runCatching {
+            executeShellCommand("ip -f inet addr show wlan0; ip route")
+        }.getOrNull() ?: return null
+        return parseIpv4Address(output)
+    }
+
+    /**
+     * Streams a single APK directly to Phone B via `exec:cmd package install -S <apkSize>`.
      */
     suspend fun installApk(
         apkInputStream: InputStream,
         apkSize: Long,
         onProgress: (InstallProgress) -> Unit,
-    ): ApkInstallOutcome {
+    ): ApkInstallOutcome = sessionMutex.withLock {
         val session = sessionInfo
             ?: throw AdbIoException("Cannot install APK: ADB session is not connected")
         require(apkSize > 0L) { "APK size must be positive (got $apkSize)" }
 
         val startMs = System.currentTimeMillis()
-        val localId = nextLocalId.getAndIncrement()
-        val service = "exec:cmd package install -S $apkSize"
-        val openPayload = "$service\u0000".toByteArray(Charsets.UTF_8)
+        val output = streamIntoServiceLocked(
+            service = "exec:cmd package install -S $apkSize",
+            inputStream = apkInputStream,
+            streamSize = apkSize,
+            sessionMaxPayload = session.maxPayloadSize,
+            baseBytesSent = 0L,
+            overallTotalBytes = apkSize,
+            startMs = startMs,
+            verifyAfterStream = true,
+            onProgress = onProgress,
+        )
 
+        val durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        val trimmed = output.trim()
+        val succeeded = isPackageSuccess(trimmed)
+
+        logger.log(
+            if (succeeded) AdbLogLevel.INFO else AdbLogLevel.ERROR,
+            TAG_INSTALL,
+            "Install finished in ${durationMs}ms: ${trimmed.ifEmpty { "(no output)" }}",
+        )
+
+        ApkInstallOutcome(
+            succeeded = succeeded,
+            rawOutput = trimmed.ifEmpty { "No output returned by cmd package install" },
+            bytesTransferred = apkSize,
+            durationMs = durationMs,
+        )
+    }
+
+    /**
+     * Installs an app composed of multiple split APKs (base.apk + config splits) using Android's
+     * staged `cmd package install-create` / `install-write` / `install-commit` workflow.
+     */
+    suspend fun installSplitApks(
+        parts: List<SplitApkPart>,
+        onProgress: (InstallProgress) -> Unit,
+    ): ApkInstallOutcome = sessionMutex.withLock {
+        val session = sessionInfo
+            ?: throw AdbIoException("Cannot install split APKs: ADB session is not connected")
+        require(parts.isNotEmpty()) { "Split APK list cannot be empty" }
+
+        val totalBytes = parts.sumOf { it.sizeBytes }
+        require(totalBytes > 0L) { "Total APK size must be positive" }
+
+        val startMs = System.currentTimeMillis()
         onProgress(
             InstallProgress(
                 bytesSent = 0L,
-                totalBytes = apkSize,
+                totalBytes = totalBytes,
                 bytesPerSecond = 0L,
                 phase = InstallPhase.OPENING_STREAM,
             ),
         )
+
+        val createOutput = executeServiceLocked(
+            service = "shell:cmd package install-create -S $totalBytes",
+            timeoutMs = 15_000L,
+            logTag = TAG_INSTALL,
+        ).trim()
+
+        val sessionId = SESSION_ID_REGEX.find(createOutput)?.groupValues?.get(1)
+            ?: throw AdbIoException("Could not create install session: $createOutput")
+
+        logger.log(TAG_INSTALL_INFO, TAG_INSTALL, "Created staged install session $sessionId for ${parts.size} APK parts")
+
+        var cumulativeBytes = 0L
+        try {
+            for ((index, part) in parts.withIndex()) {
+                val safeName = part.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    .ifBlank { "split_$index.apk" }
+                val writeOut = part.openStream().use { input ->
+                    streamIntoServiceLocked(
+                        service = "exec:cmd package install-write -S ${part.sizeBytes} $sessionId $safeName",
+                        inputStream = input,
+                        streamSize = part.sizeBytes,
+                        sessionMaxPayload = session.maxPayloadSize,
+                        baseBytesSent = cumulativeBytes,
+                        overallTotalBytes = totalBytes,
+                        startMs = startMs,
+                        verifyAfterStream = false,
+                        onProgress = onProgress,
+                    )
+                }.trim()
+
+                if (!isPackageSuccess(writeOut) && writeOut.isNotEmpty()) {
+                    throw AdbIoException("Failed writing $safeName: $writeOut")
+                }
+                cumulativeBytes += part.sizeBytes
+            }
+
+            onProgress(
+                InstallProgress(
+                    bytesSent = totalBytes,
+                    totalBytes = totalBytes,
+                    bytesPerSecond = 0L,
+                    phase = InstallPhase.VERIFYING_ON_DEVICE,
+                ),
+            )
+
+            val commitOutput = executeServiceLocked(
+                service = "shell:cmd package install-commit $sessionId",
+                timeoutMs = 120_000L,
+                logTag = TAG_INSTALL,
+            ).trim()
+
+            val durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            val succeeded = isPackageSuccess(commitOutput)
+            logger.log(
+                if (succeeded) AdbLogLevel.INFO else AdbLogLevel.ERROR,
+                TAG_INSTALL,
+                "Split install finished in ${durationMs}ms: ${commitOutput.ifEmpty { "(no output)" }}",
+            )
+
+            ApkInstallOutcome(
+                succeeded = succeeded,
+                rawOutput = commitOutput.ifEmpty { "No output returned by install-commit" },
+                bytesTransferred = totalBytes,
+                durationMs = durationMs,
+            )
+        } catch (e: Exception) {
+            runCatching {
+                executeServiceLocked(
+                    service = "shell:cmd package install-abandon $sessionId",
+                    timeoutMs = 5_000L,
+                    logTag = TAG_INSTALL,
+                )
+            }
+            throw e
+        }
+    }
+
+    private suspend fun executeServiceLocked(
+        service: String,
+        timeoutMs: Long,
+        logTag: String,
+    ): String {
+        if (sessionInfo == null) {
+            throw AdbIoException("ADB session is not connected")
+        }
+        val localId = nextLocalId.getAndIncrement()
+        logger.log(AdbLogLevel.TX, logTag, "OPEN localId=$localId -> $service")
+        transport.writeMessage(
+            AdbMessage(
+                command = AdbProtocol.A_OPEN,
+                arg0 = localId,
+                arg1 = 0,
+                payload = "$service\u0000".toByteArray(Charsets.UTF_8),
+            ),
+        )
+
+        val remoteId = awaitStreamOpen(localId)
+        val outputBuffer = ByteArrayOutputStream()
+        drainUntilClose(
+            localId = localId,
+            remoteId = remoteId,
+            outputBuffer = outputBuffer,
+            verifyTimeoutMs = timeoutMs,
+            logChunks = false,
+        )
+        return outputBuffer.toByteArray().decodeToString()
+    }
+
+    private suspend fun streamIntoServiceLocked(
+        service: String,
+        inputStream: InputStream,
+        streamSize: Long,
+        sessionMaxPayload: Int,
+        baseBytesSent: Long,
+        overallTotalBytes: Long,
+        startMs: Long,
+        verifyAfterStream: Boolean,
+        onProgress: (InstallProgress) -> Unit,
+    ): String {
+        val localId = nextLocalId.getAndIncrement()
+        if (baseBytesSent == 0L) {
+            onProgress(
+                InstallProgress(
+                    bytesSent = 0L,
+                    totalBytes = overallTotalBytes,
+                    bytesPerSecond = 0L,
+                    phase = InstallPhase.OPENING_STREAM,
+                ),
+            )
+        }
+
         logger.log(AdbLogLevel.TX, TAG_INSTALL, "OPEN localId=$localId -> $service")
         transport.writeMessage(
             AdbMessage(
                 command = AdbProtocol.A_OPEN,
                 arg0 = localId,
                 arg1 = 0,
-                payload = openPayload,
+                payload = "$service\u0000".toByteArray(Charsets.UTF_8),
             ),
         )
 
@@ -260,21 +475,21 @@ class AdbClient(
         val remoteId = awaitStreamOpen(localId)
         logger.log(AdbLogLevel.INFO, TAG_INSTALL, "Stream opened (local=$localId, remote=$remoteId)")
 
-        val chunkSize = minOf(session.maxPayloadSize, AdbProtocol.SAFE_USB_WRITE_CHUNK)
+        val chunkSize = minOf(sessionMaxPayload, AdbProtocol.SAFE_USB_WRITE_CHUNK)
             .coerceAtLeast(1024)
         val buffer = ByteArray(chunkSize)
-        var totalSent = 0L
+        var sentInPart = 0L
         var streamClosedEarly = false
         var lastProgressReportMs = 0L
 
-        while (totalSent < apkSize && !streamClosedEarly) {
+        while (sentInPart < streamSize && !streamClosedEarly) {
             currentCoroutineContext().ensureActive()
 
-            val remaining = (apkSize - totalSent).coerceAtMost(chunkSize.toLong()).toInt()
-            val bytesRead = readUpTo(apkInputStream, buffer, remaining)
+            val remaining = (streamSize - sentInPart).coerceAtMost(chunkSize.toLong()).toInt()
+            val bytesRead = readUpTo(inputStream, buffer, remaining)
             if (bytesRead <= 0) {
                 throw AdbIoException(
-                    "APK stream ended early after $totalSent of $apkSize bytes",
+                    "APK stream ended early after $sentInPart of $streamSize bytes",
                 )
             }
 
@@ -287,9 +502,8 @@ class AdbClient(
                     payload = chunk,
                 ),
             )
-            totalSent += bytesRead
+            sentInPart += bytesRead
 
-            // Wait for OKAY before sending next WRTE chunk (ADB flow control)
             streamClosedEarly = awaitWriteAckOrClose(
                 localId = localId,
                 remoteId = remoteId,
@@ -297,13 +511,14 @@ class AdbClient(
             )
 
             val now = System.currentTimeMillis()
-            if (now - lastProgressReportMs >= 80L || totalSent == apkSize) {
+            val overallSent = baseBytesSent + sentInPart
+            if (now - lastProgressReportMs >= 80L || sentInPart == streamSize) {
                 val elapsedSec = ((now - startMs).coerceAtLeast(1L)) / 1000.0
-                val bps = (totalSent / elapsedSec).toLong()
+                val bps = (overallSent / elapsedSec).toLong()
                 onProgress(
                     InstallProgress(
-                        bytesSent = totalSent,
-                        totalBytes = apkSize,
+                        bytesSent = overallSent,
+                        totalBytes = overallTotalBytes,
                         bytesPerSecond = bps,
                         phase = InstallPhase.STREAMING_APK,
                     ),
@@ -313,44 +528,31 @@ class AdbClient(
         }
 
         if (!streamClosedEarly) {
-            logger.log(
-                AdbLogLevel.INFO,
-                TAG_INSTALL,
-                "Streamed $totalSent bytes; waiting for PackageManager verification on Phone B...",
-            )
-            onProgress(
-                InstallProgress(
-                    bytesSent = totalSent,
-                    totalBytes = apkSize,
-                    bytesPerSecond = 0L,
-                    phase = InstallPhase.VERIFYING_ON_DEVICE,
-                ),
-            )
+            if (verifyAfterStream) {
+                logger.log(
+                    AdbLogLevel.INFO,
+                    TAG_INSTALL,
+                    "Streamed $streamSize bytes; waiting for PackageManager verification on Phone B...",
+                )
+                onProgress(
+                    InstallProgress(
+                        bytesSent = baseBytesSent + sentInPart,
+                        totalBytes = overallTotalBytes,
+                        bytesPerSecond = 0L,
+                        phase = InstallPhase.VERIFYING_ON_DEVICE,
+                    ),
+                )
+            }
             drainUntilClose(
                 localId = localId,
                 remoteId = remoteId,
                 outputBuffer = outputBuffer,
-                verifyTimeoutMs = 120_000L,
+                verifyTimeoutMs = if (verifyAfterStream) 120_000L else 30_000L,
+                logChunks = true,
             )
         }
 
-        val durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-        val rawOutput = outputBuffer.toByteArray().decodeToString().trim()
-        val succeeded = rawOutput.lineSequence().any { it.trim() == "Success" } ||
-            rawOutput.startsWith("Success")
-
-        logger.log(
-            if (succeeded) AdbLogLevel.INFO else AdbLogLevel.ERROR,
-            TAG_INSTALL,
-            "Install finished in ${durationMs}ms: ${rawOutput.ifEmpty { "(no output)" }}",
-        )
-
-        return ApkInstallOutcome(
-            succeeded = succeeded,
-            rawOutput = rawOutput.ifEmpty { "No output returned by cmd package install" },
-            bytesTransferred = totalSent,
-            durationMs = durationMs,
-        )
+        return outputBuffer.toByteArray().decodeToString()
     }
 
     private suspend fun awaitStreamOpen(localId: Int): Int {
@@ -361,24 +563,21 @@ class AdbClient(
                 transport.readMessage(timeoutMs = 1_000, validateChecksum = validateIncomingChecksum)
             } catch (_: AdbReadTimeoutException) {
                 if (System.currentTimeMillis() >= deadline) {
-                    throw AdbReadTimeoutException("Timed out waiting for Phone B to open install stream")
+                    throw AdbReadTimeoutException("Timed out waiting for Phone B to open ADB stream")
                 }
                 continue
             }
 
             when (msg.command) {
                 AdbProtocol.A_OKAY -> {
-                    if (msg.arg1 == localId) {
-                        return msg.arg0
-                    }
+                    if (msg.arg1 == localId) return msg.arg0
                 }
                 AdbProtocol.A_CLSE -> {
                     if (msg.arg1 == localId) {
-                        throw AdbIoException("Phone B refused to open install service (CLSE)")
+                        throw AdbIoException("Phone B refused to open ADB service (CLSE)")
                     }
                 }
                 AdbProtocol.A_WRTE -> {
-                    // Acknowledge unexpected WRTE on another stream if any
                     if (msg.arg1 == localId) {
                         transport.writeMessage(AdbMessage(AdbProtocol.A_OKAY, localId, msg.arg0))
                     }
@@ -387,10 +586,6 @@ class AdbClient(
         }
     }
 
-    /**
-     * Waits for OKAY for our WRTE packet, while also draining any device WRTE output and handling CLSE.
-     * Returns `true` if the device closed the stream early.
-     */
     private suspend fun awaitWriteAckOrClose(
         localId: Int,
         remoteId: Int,
@@ -403,7 +598,7 @@ class AdbClient(
                 transport.readMessage(timeoutMs = 1_000, validateChecksum = validateIncomingChecksum)
             } catch (_: AdbReadTimeoutException) {
                 if (System.currentTimeMillis() >= deadline) {
-                    throw AdbReadTimeoutException("Timed out waiting for Phone B OKAY during APK transfer")
+                    throw AdbReadTimeoutException("Timed out waiting for Phone B OKAY during transfer")
                 }
                 continue
             }
@@ -439,6 +634,7 @@ class AdbClient(
         remoteId: Int,
         outputBuffer: ByteArrayOutputStream,
         verifyTimeoutMs: Long,
+        logChunks: Boolean,
     ) {
         val deadline = System.currentTimeMillis() + verifyTimeoutMs
         while (true) {
@@ -447,7 +643,7 @@ class AdbClient(
                 transport.readMessage(timeoutMs = 1_000, validateChecksum = validateIncomingChecksum)
             } catch (_: AdbReadTimeoutException) {
                 if (System.currentTimeMillis() >= deadline) {
-                    throw AdbReadTimeoutException("Timed out waiting for install result from Phone B")
+                    throw AdbReadTimeoutException("Timed out waiting for command output from Phone B")
                 }
                 continue
             }
@@ -458,22 +654,21 @@ class AdbClient(
                 AdbProtocol.A_WRTE -> {
                     if (msg.payload.isNotEmpty()) {
                         outputBuffer.write(msg.payload)
-                        logger.log(
-                            AdbLogLevel.RX,
-                            TAG_INSTALL,
-                            "Device output: ${msg.payload.decodeToString().trim()}",
-                        )
+                        if (logChunks) {
+                            logger.log(
+                                AdbLogLevel.RX,
+                                TAG_INSTALL,
+                                "Device output: ${msg.payload.decodeToString().trim()}",
+                            )
+                        }
                     }
                     transport.writeMessage(AdbMessage(AdbProtocol.A_OKAY, localId, msg.arg0))
                 }
                 AdbProtocol.A_CLSE -> {
-                    logger.log(AdbLogLevel.RX, TAG_INSTALL, "CLSE received — install stream closed")
                     transport.writeMessage(AdbMessage(AdbProtocol.A_CLSE, localId, remoteId))
                     return
                 }
-                AdbProtocol.A_OKAY -> {
-                    // Late OKAY; ignore and continue waiting for output + CLSE
-                }
+                AdbProtocol.A_OKAY -> Unit
             }
         }
     }
@@ -496,5 +691,26 @@ class AdbClient(
     companion object {
         private const val TAG_ADB = "ADB"
         private const val TAG_INSTALL = "INSTALL"
+        private const val TAG_SHELL = "SHELL"
+        private val TAG_INSTALL_INFO = AdbLogLevel.INFO
+
+        private val SESSION_ID_REGEX = Regex("""\[(\d+)]""")
+        private val IPV4_INET_REGEX = Regex("""inet\s+(\d{1,3}(?:\.\d{1,3}){3})/""")
+        private val IPV4_SRC_REGEX = Regex("""src\s+(\d{1,3}(?:\.\d{1,3}){3})""")
+
+        internal fun isPackageSuccess(output: String): Boolean {
+            return output.lineSequence().any { it.trim().startsWith("Success") }
+        }
+
+        internal fun parseIpv4Address(shellOutput: String): String? {
+            val fromInet = IPV4_INET_REGEX.findAll(shellOutput)
+                .map { it.groupValues[1] }
+                .firstOrNull { !it.startsWith("127.") }
+            if (fromInet != null) return fromInet
+
+            return IPV4_SRC_REGEX.findAll(shellOutput)
+                .map { it.groupValues[1] }
+                .firstOrNull { !it.startsWith("127.") }
+        }
     }
 }

@@ -1,16 +1,27 @@
 <resources>
     <string name="app_name">DroidBridge</string>
 
-    <!-- Top bar & navigation -->
+    <!-- Navigation tabs -->
+    <string name="tab_bridge">Bridge</string>
+    <string name="tab_sideload">Sideload</string>
+    <string name="tab_apps">Apps</string>
+    <string name="tab_shell">Shell</string>
+
+    <!-- Top bar & content descriptions -->
     <string name="action_scan_usb">Scan USB</string>
     <string name="cd_scan_usb">Scan USB OTG devices</string>
     <string name="cd_copy_log">Copy debug log</string>
     <string name="cd_clear_log">Clear debug log</string>
     <string name="cd_toggle_log_expand">Toggle debug log size</string>
-    <string name="cd_copy_result">Copy install output</string>
+    <string name="cd_copy_result">Copy command output</string>
     <string name="cd_phone_host">Host phone A</string>
     <string name="cd_phone_target">Target phone B</string>
     <string name="cd_usb_link">USB OTG bridge link</string>
+    <string name="cd_wifi_link">Wireless Wi-Fi ADB link</string>
+    <string name="cd_remove_queue_item">Remove from queue</string>
+    <string name="cd_run_shell">Run ADB shell command</string>
+    <string name="cd_refresh_list">Refresh list</string>
+    <string name="cd_clear_search">Clear search</string>
 
     <!-- Connection states -->
     <string name="status_no_device">No device</string>
@@ -20,19 +31,21 @@
     <string name="status_connecting">Connecting</string>
     <string name="status_unauthorized">Unauthorized</string>
     <string name="status_connected">Connected</string>
-    <string name="status_unplugged">Unplugged</string>
+    <string name="status_connected_wifi">Wi-Fi Connected</string>
+    <string name="status_unplugged">Disconnected</string>
     <string name="status_error">Connection error</string>
 
     <!-- Bridge visual -->
     <string name="label_phone_a">Phone A</string>
-    <string name="label_host_role">USB Host</string>
+    <string name="label_host_role">ADB Host</string>
     <string name="label_phone_b">Phone B</string>
     <string name="label_target_role">ADB Target</string>
     <string name="label_otg_cable">USB OTG</string>
+    <string name="label_wifi_tcp">Wi-Fi TCP</string>
     <string name="label_rsa_fingerprint">Host RSA key (MD5)</string>
 
     <!-- Connection actions & messages -->
-    <string name="section_connection">USB ADB Connection</string>
+    <string name="section_connection">ADB Connection</string>
     <string name="action_request_permission">Grant USB Permission</string>
     <string name="action_connect_adb">Connect ADB</string>
     <string name="action_retry_auth">Retry Authorization</string>
@@ -40,35 +53,83 @@
     <string name="action_cancel">Cancel</string>
     <string name="action_retry_connect">Retry Connection</string>
 
-    <string name="empty_usb_title">Connect Phone B via USB OTG</string>
-    <string name="empty_usb_body">1. Enable Developer Options and USB Debugging on Phone B.\n2. Connect Phone A to Phone B with a USB OTG cable.\n3. Tap Scan USB if the prompt does not appear automatically.</string>
-    <string name="usb_host_unsupported_body">This device does not advertise Android USB Host support (android.hardware.usb.host). A USB OTG-capable host phone is required.</string>
+    <string name="empty_usb_title">Connect Phone B via USB OTG or Wi-Fi</string>
+    <string name="empty_usb_body">1. Enable Developer Options and USB Debugging on Phone B.\n2. Connect Phone A to Phone B with a USB OTG cable.\n3. Tap Scan USB, or connect directly over Wi-Fi below.</string>
+    <string name="usb_host_unsupported_body">This device does not report Android USB Host support. You can still connect to Phone B using Wireless Wi-Fi ADB below.</string>
     <string name="non_adb_device_hint">Detected %1$d USB device(s) without an ADB interface (0xFF / 0x42 / 0x01). Enable USB Debugging on Phone B or switch USB mode to File Transfer.</string>
-    <string name="unauthorized_waiting_title">Approve USB Debugging on Phone B</string>
+    <string name="unauthorized_waiting_title">Approve Debugging on Phone B</string>
     <string name="unauthorized_waiting_body">Phone B has not authorized this host yet. Unlock Phone B, verify the RSA key fingerprint below, and tap Allow.</string>
     <string name="unauthorized_declined_title">Authorization Required</string>
-    <string name="unplugged_title">USB Cable Unplugged</string>
-    <string name="unplugged_body">Connection to Phone B was lost. Reconnect the OTG cable to resume.</string>
+    <string name="unplugged_title">Connection Lost</string>
+    <string name="unplugged_body">Connection to Phone B ended. Reconnect the USB OTG cable or connect over Wi-Fi.</string>
 
-    <!-- APK Installer -->
-    <string name="section_apk_install">APK Sideload</string>
-    <string name="action_pick_apk">Pick APK File</string>
-    <string name="action_change_apk">Change APK</string>
-    <string name="action_install_apk">Install on Phone B</string>
-    <string name="apk_empty_hint">Choose an .apk file from Phone A storage. It will stream directly over USB using exec:cmd package install -S.</string>
-    <string name="apk_connect_first_hint">Connect and authorize Phone B above before installing.</string>
-    <string name="apk_exact_size_format">%1$s (%2$,d bytes)</string>
-    <string name="install_phase_opening">Opening ADB install stream…</string>
-    <string name="install_phase_streaming">Streaming APK over USB…</string>
-    <string name="install_phase_verifying">Verifying and installing on Phone B…</string>
-    <string name="install_result_success">Installation Succeeded</string>
-    <string name="install_result_failed">Installation Failed</string>
-    <string name="install_command_label">Command output</string>
+    <!-- Wireless Wi-Fi ADB -->
+    <string name="section_wireless_adb">Wireless Wi-Fi ADB</string>
+    <string name="wireless_usb_ready_body">Phone B is connected via USB. Switch it to TCP/IP mode so you can unplug the cable and stay connected over local Wi-Fi.</string>
+    <string name="wireless_manual_body">Connect to any device on the same Wi-Fi network with ADB TCP/IP enabled (default port 5555).</string>
+    <string name="action_switch_to_wifi">Switch to Wi-Fi ADB</string>
+    <string name="action_connect_wifi">Connect Wi-Fi</string>
+    <string name="label_wifi_ip">Phone B IP address</string>
+    <string name="placeholder_wifi_ip">192.168.1.42</string>
+    <string name="label_wifi_port">Port</string>
+
+    <!-- Sideload & Batch Queue -->
+    <string name="subtab_apk_queue">APK Queue</string>
+    <string name="subtab_clone_apps">Clone Phone A Apps</string>
+    <string name="action_pick_apks">Add APKs</string>
+    <string name="action_install_queue">Install Queue (%1$d)</string>
+    <string name="action_stop_queue">Stop</string>
+    <string name="action_clear_done">Clear Done</string>
+    <string name="action_retry_failed">Retry Failed</string>
+    <string name="queue_empty_title">No APKs queued</string>
+    <string name="queue_empty_body">Pick one or more .apk files from storage, or switch to Clone Phone A Apps to beam installed apps directly to Phone B.</string>
+    <string name="apk_connect_first_hint">Connect and authorize Phone B on the Bridge tab before installing.</string>
+    <string name="apk_exact_size_format">%1$s (%2$,d B)</string>
+    <string name="queue_status_pending">Queued</string>
+    <string name="install_phase_opening">Opening ADB stream…</string>
+    <string name="install_phase_streaming">Streaming APK…</string>
+    <string name="install_phase_verifying">Installing on Phone B…</string>
+    <string name="install_result_success">Success</string>
+    <string name="install_result_failed">Failed</string>
+
+    <!-- Clone Phone A Apps -->
+    <string name="search_local_apps_placeholder">Search apps on Phone A</string>
+    <string name="filter_include_system">System apps</string>
+    <string name="action_send_now">Send</string>
+    <string name="action_add_queue">Queue</string>
+    <string name="badge_split_apk">%1$d splits</string>
+    <string name="local_apps_empty">No matching launchable apps found on Phone A.</string>
+
+    <!-- Remote App Manager (Phone B) -->
+    <string name="section_remote_apps">Phone B Packages</string>
+    <string name="filter_user_apps">User</string>
+    <string name="filter_system_apps">System</string>
+    <string name="filter_all_apps">All</string>
+    <string name="search_remote_apps_placeholder">Filter package name</string>
+    <string name="remote_apps_disconnected_title">Phone B not connected</string>
+    <string name="remote_apps_disconnected_body">Connect Phone B over USB OTG or Wi-Fi on the Bridge tab to manage its installed packages.</string>
+    <string name="remote_apps_empty">No packages matched your filter.</string>
+    <string name="action_launch_app">Launch</string>
+    <string name="action_force_stop">Force stop</string>
+    <string name="action_clear_data">Clear data</string>
+    <string name="action_uninstall">Uninstall</string>
+    <string name="dialog_uninstall_title">Uninstall package?</string>
+    <string name="dialog_uninstall_user_body">Uninstall %1$s from Phone B?</string>
+    <string name="dialog_uninstall_system_body">Disable and uninstall %1$s for user 0 on Phone B (pm uninstall --user 0)? System apps may affect device behavior.</string>
+    <string name="dialog_clear_data_title">Clear app data?</string>
+    <string name="dialog_clear_data_body">Erase all saved data, cache, and login state for %1$s on Phone B?</string>
+
+    <!-- Interactive ADB Shell -->
+    <string name="section_adb_shell">ADB Shell</string>
+    <string name="shell_disconnected_hint">Connect to Phone B to execute live shell commands.</string>
+    <string name="shell_empty_hint">Tap a quick command above or type any shell command below.</string>
+    <string name="shell_input_placeholder">Enter command (e.g. pm list packages -3)</string>
+    <string name="shell_copied_toast">Shell output copied</string>
 
     <!-- Debug Log -->
-    <string name="section_debug_log">Debug Log</string>
+    <string name="section_debug_log">Protocol Debug Log</string>
     <string name="log_empty_message">Waiting for USB and ADB protocol events…</string>
     <string name="log_copied_toast">Debug log copied</string>
-    <string name="result_copied_toast">Install output copied</string>
+    <string name="result_copied_toast">Output copied</string>
     <string name="log_entries_count">%1$d lines</string>
 </resources>

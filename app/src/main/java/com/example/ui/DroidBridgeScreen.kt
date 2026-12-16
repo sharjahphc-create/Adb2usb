@@ -1,6 +1,7 @@
 package com.example.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,11 +16,21 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -35,6 +46,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -43,22 +55,61 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.adb.AdbLogLevel
+import com.example.adb.RemotePackageFilter
 import com.example.ui.theme.DroidBridgeTheme
+import com.example.usb.LocalInstalledApp
 import com.example.usb.UsbAdbDevice
 import kotlinx.coroutines.launch
+
+private data class NavDestination(
+    val tab: DroidBridgeTab,
+    val labelRes: Int,
+    val icon: ImageVector,
+    val testTag: String,
+)
+
+private val NAV_DESTINATIONS = listOf(
+    NavDestination(DroidBridgeTab.BRIDGE, R.string.tab_bridge, Icons.Rounded.Usb, "nav_tab_bridge"),
+    NavDestination(DroidBridgeTab.SIDELOAD, R.string.tab_sideload, Icons.Rounded.InstallMobile, "nav_tab_sideload"),
+    NavDestination(DroidBridgeTab.APPS, R.string.tab_apps, Icons.Rounded.Apps, "nav_tab_apps"),
+    NavDestination(DroidBridgeTab.SHELL, R.string.tab_shell, Icons.Rounded.Terminal, "nav_tab_shell"),
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DroidBridgeScreen(
     uiState: DroidBridgeUiState,
+    onSelectTab: (DroidBridgeTab) -> Unit,
     onScanUsb: () -> Unit,
     onRequestPermission: (UsbAdbDevice) -> Unit,
-    onConnect: (UsbAdbDevice) -> Unit,
+    onConnectUsb: (UsbAdbDevice) -> Unit,
     onCancelConnect: () -> Unit,
     onDisconnect: () -> Unit,
-    onPickApk: () -> Unit,
-    onInstallApk: () -> Unit,
-    onCancelInstall: () -> Unit,
+    onWirelessIpChange: (String) -> Unit,
+    onWirelessPortChange: (String) -> Unit,
+    onSwitchUsbToWifi: () -> Unit,
+    onConnectWifi: (String?) -> Unit,
+    onPickApks: () -> Unit,
+    onStartQueue: () -> Unit,
+    onCancelQueue: () -> Unit,
+    onRemoveQueueItem: (Long) -> Unit,
+    onClearDoneQueue: () -> Unit,
+    onRetryFailedQueue: () -> Unit,
+    onLocalAppsSearchChange: (String) -> Unit,
+    onToggleLocalSystemApps: (Boolean) -> Unit,
+    onRefreshLocalApps: () -> Unit,
+    onEnqueueLocalApp: (LocalInstalledApp, Boolean) -> Unit,
+    onRemoteFilterChange: (RemotePackageFilter) -> Unit,
+    onRemoteSearchChange: (String) -> Unit,
+    onRefreshRemotePackages: () -> Unit,
+    onLaunchRemoteApp: (String) -> Unit,
+    onForceStopRemoteApp: (String) -> Unit,
+    onClearRemoteAppData: (String) -> Unit,
+    onUninstallRemoteApp: (String, Boolean) -> Unit,
+    onShellInputChange: (String) -> Unit,
+    onRunShellCommand: (String?) -> Unit,
+    onClearShellHistory: () -> Unit,
+    formatShellForClipboard: () -> String,
     onClearLogs: () -> Unit,
     formatLogsForClipboard: () -> String,
     modifier: Modifier = Modifier,
@@ -70,6 +121,7 @@ fun DroidBridgeScreen(
 
     val logCopiedMsg = stringResource(R.string.log_copied_toast)
     val resultCopiedMsg = stringResource(R.string.result_copied_toast)
+    val shellCopiedMsg = stringResource(R.string.shell_copied_toast)
 
     val copyLogsAction: () -> Unit = {
         val text = formatLogsForClipboard()
@@ -84,131 +136,310 @@ fun DroidBridgeScreen(
         scope.launch { snackbarHostState.showSnackbar(resultCopiedMsg) }
     }
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        contentWindowInsets = WindowInsets.safeDrawing,
-        containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onBackground,
-                ),
-                actions = {
-                    IconButton(
-                        onClick = onScanUsb,
-                        modifier = Modifier.testTag("top_scan_usb_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = stringResource(R.string.cd_scan_usb),
-                            modifier = Modifier.size(22.dp),
-                        )
+    val copyShellAction: () -> Unit = {
+        val text = formatShellForClipboard()
+        if (text.isNotEmpty()) {
+            clipboard.setText(AnnotatedString(text))
+            scope.launch { snackbarHostState.showSnackbar(shellCopiedMsg) }
+        }
+    }
+
+    val pendingQueueCount = uiState.sideloadQueue.count {
+        it.status is QueueItemStatus.Pending || it.status is QueueItemStatus.Installing
+    }
+    val isConnected = uiState.connectionState is ConnectionUiState.Connected
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val isWideLayout = maxWidth >= 840.dp
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            contentWindowInsets = WindowInsets.safeDrawing,
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.headlineSmall,
+                            )
+                            if (uiState.activeTab != DroidBridgeTab.BRIDGE) {
+                                ConnectionStatusChip(connectionState = uiState.connectionState)
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        titleContentColor = MaterialTheme.colorScheme.onBackground,
+                    ),
+                    actions = {
+                        IconButton(
+                            onClick = onScanUsb,
+                            modifier = Modifier.testTag("top_scan_usb_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = stringResource(R.string.cd_scan_usb),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    },
+                )
+            },
+            bottomBar = {
+                if (!isWideLayout) {
+                    NavigationBar {
+                        NAV_DESTINATIONS.forEach { dest ->
+                            NavigationBarItem(
+                                selected = uiState.activeTab == dest.tab,
+                                onClick = { onSelectTab(dest.tab) },
+                                icon = {
+                                    NavTabIcon(
+                                        icon = dest.icon,
+                                        badgeCount = if (dest.tab == DroidBridgeTab.SIDELOAD) pendingQueueCount else 0,
+                                    )
+                                },
+                                label = { Text(stringResource(dest.labelRes)) },
+                                modifier = Modifier.testTag(dest.testTag),
+                            )
+                        }
                     }
-                },
-            )
-        },
-    ) { innerPadding ->
-        BoxWithConstraints(
+                }
+            },
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                if (isWideLayout) {
+                    NavigationRail {
+                        NAV_DESTINATIONS.forEach { dest ->
+                            NavigationRailItem(
+                                selected = uiState.activeTab == dest.tab,
+                                onClick = { onSelectTab(dest.tab) },
+                                icon = {
+                                    NavTabIcon(
+                                        icon = dest.icon,
+                                        badgeCount = if (dest.tab == DroidBridgeTab.SIDELOAD) pendingQueueCount else 0,
+                                    )
+                                },
+                                label = { Text(stringResource(dest.labelRes)) },
+                                modifier = Modifier.testTag(dest.testTag),
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(horizontal = 16.dp),
+                ) {
+                    when (uiState.activeTab) {
+                        DroidBridgeTab.BRIDGE -> {
+                            BridgeTabContent(
+                                isWideLayout = isWideLayout,
+                                uiState = uiState,
+                                logExpanded = logExpanded,
+                                onToggleLogExpand = { logExpanded = !logExpanded },
+                                onRequestPermission = onRequestPermission,
+                                onConnectUsb = onConnectUsb,
+                                onReconnectWifi = { target -> onConnectWifi(target) },
+                                onCancelConnect = onCancelConnect,
+                                onDisconnect = onDisconnect,
+                                onScanUsb = onScanUsb,
+                                onWirelessIpChange = onWirelessIpChange,
+                                onWirelessPortChange = onWirelessPortChange,
+                                onSwitchUsbToWifi = onSwitchUsbToWifi,
+                                onConnectWifi = { onConnectWifi(null) },
+                                onCopyLogs = copyLogsAction,
+                                onClearLogs = onClearLogs,
+                            )
+                        }
+
+                        DroidBridgeTab.SIDELOAD -> {
+                            SideloadTabContent(
+                                isConnected = isConnected,
+                                queue = uiState.sideloadQueue,
+                                isBatchInstalling = uiState.isBatchInstalling,
+                                apkSelectionError = uiState.apkSelectionError,
+                                localApps = uiState.localApps,
+                                onPickApks = onPickApks,
+                                onStartQueue = onStartQueue,
+                                onCancelQueue = onCancelQueue,
+                                onRemoveQueueItem = onRemoveQueueItem,
+                                onClearDone = onClearDoneQueue,
+                                onRetryFailed = onRetryFailedQueue,
+                                onCopyOutput = copyResultAction,
+                                onLocalAppsSearchChange = onLocalAppsSearchChange,
+                                onToggleLocalSystemApps = onToggleLocalSystemApps,
+                                onRefreshLocalApps = onRefreshLocalApps,
+                                onEnqueueLocalApp = onEnqueueLocalApp,
+                                modifier = Modifier
+                                    .widthIn(max = 720.dp)
+                                    .align(Alignment.TopCenter),
+                            )
+                        }
+
+                        DroidBridgeTab.APPS -> {
+                            RemoteAppsTabContent(
+                                isConnected = isConnected,
+                                remoteApps = uiState.remoteApps,
+                                onFilterChange = onRemoteFilterChange,
+                                onSearchChange = onRemoteSearchChange,
+                                onRefresh = onRefreshRemotePackages,
+                                onLaunch = onLaunchRemoteApp,
+                                onForceStop = onForceStopRemoteApp,
+                                onClearData = onClearRemoteAppData,
+                                onUninstall = onUninstallRemoteApp,
+                                modifier = Modifier
+                                    .widthIn(max = 720.dp)
+                                    .align(Alignment.TopCenter),
+                            )
+                        }
+
+                        DroidBridgeTab.SHELL -> {
+                            ShellTabContent(
+                                isConnected = isConnected,
+                                shellState = uiState.shell,
+                                onCommandInputChange = onShellInputChange,
+                                onRunCommand = onRunShellCommand,
+                                onCopyHistory = copyShellAction,
+                                onClearHistory = onClearShellHistory,
+                                modifier = Modifier
+                                    .widthIn(max = 840.dp)
+                                    .align(Alignment.TopCenter),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavTabIcon(
+    icon: ImageVector,
+    badgeCount: Int,
+) {
+    if (badgeCount > 0) {
+        BadgedBox(badge = { Badge { Text(badgeCount.toString()) } }) {
+            Icon(imageVector = icon, contentDescription = null)
+        }
+    } else {
+        Icon(imageVector = icon, contentDescription = null)
+    }
+}
+
+@Composable
+private fun BridgeTabContent(
+    isWideLayout: Boolean,
+    uiState: DroidBridgeUiState,
+    logExpanded: Boolean,
+    onToggleLogExpand: () -> Unit,
+    onRequestPermission: (UsbAdbDevice) -> Unit,
+    onConnectUsb: (UsbAdbDevice) -> Unit,
+    onReconnectWifi: (String) -> Unit,
+    onCancelConnect: () -> Unit,
+    onDisconnect: () -> Unit,
+    onScanUsb: () -> Unit,
+    onWirelessIpChange: (String) -> Unit,
+    onWirelessPortChange: (String) -> Unit,
+    onSwitchUsbToWifi: () -> Unit,
+    onConnectWifi: () -> Unit,
+    onCopyLogs: () -> Unit,
+    onClearLogs: () -> Unit,
+) {
+    if (isWideLayout) {
+        Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp),
+                .padding(bottom = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            val isWideLayout = maxWidth >= 840.dp
-
-            if (isWideLayout) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(bottom = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        ConnectionPanel(
-                            connectionState = uiState.connectionState,
-                            rsaKeyFingerprint = uiState.rsaKeyFingerprint,
-                            onRequestPermission = onRequestPermission,
-                            onConnect = onConnect,
-                            onCancelConnect = onCancelConnect,
-                            onDisconnect = onDisconnect,
-                            onScanUsb = onScanUsb,
-                        )
-                        ApkInstallerPanel(
-                            isConnected = uiState.connectionState is ConnectionUiState.Connected,
-                            selectedApk = uiState.selectedApk,
-                            apkSelectionError = uiState.apkSelectionError,
-                            installState = uiState.installState,
-                            onPickApk = onPickApk,
-                            onInstallApk = onInstallApk,
-                            onCancelInstall = onCancelInstall,
-                            onCopyResult = copyResultAction,
-                        )
-                    }
-
-                    DebugLogPanel(
-                        logs = uiState.logs,
-                        isExpanded = true,
-                        showExpandToggle = false,
-                        onToggleExpand = {},
-                        onCopyLogs = copyLogsAction,
-                        onClearLogs = onClearLogs,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                    )
-                }
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 600.dp)
-                        .align(Alignment.TopCenter)
-                        .verticalScroll(rememberScrollState())
-                        .padding(bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    ConnectionPanel(
-                        connectionState = uiState.connectionState,
-                        rsaKeyFingerprint = uiState.rsaKeyFingerprint,
-                        onRequestPermission = onRequestPermission,
-                        onConnect = onConnect,
-                        onCancelConnect = onCancelConnect,
-                        onDisconnect = onDisconnect,
-                        onScanUsb = onScanUsb,
-                    )
-                    ApkInstallerPanel(
-                        isConnected = uiState.connectionState is ConnectionUiState.Connected,
-                        selectedApk = uiState.selectedApk,
-                        apkSelectionError = uiState.apkSelectionError,
-                        installState = uiState.installState,
-                        onPickApk = onPickApk,
-                        onInstallApk = onInstallApk,
-                        onCancelInstall = onCancelInstall,
-                        onCopyResult = copyResultAction,
-                    )
-                    DebugLogPanel(
-                        logs = uiState.logs,
-                        isExpanded = logExpanded,
-                        showExpandToggle = true,
-                        onToggleExpand = { logExpanded = !logExpanded },
-                        onCopyLogs = copyLogsAction,
-                        onClearLogs = onClearLogs,
-                        fixedHeight = if (logExpanded) 380.dp else 210.dp,
-                    )
-                }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                ConnectionPanel(
+                    connectionState = uiState.connectionState,
+                    rsaKeyFingerprint = uiState.rsaKeyFingerprint,
+                    onRequestPermission = onRequestPermission,
+                    onConnectUsb = onConnectUsb,
+                    onReconnectWifi = onReconnectWifi,
+                    onCancelConnect = onCancelConnect,
+                    onDisconnect = onDisconnect,
+                    onScanUsb = onScanUsb,
+                )
+                WirelessAdbPanel(
+                    connectionState = uiState.connectionState,
+                    wirelessState = uiState.wirelessState,
+                    onIpChange = onWirelessIpChange,
+                    onPortChange = onWirelessPortChange,
+                    onSwitchUsbToWifi = onSwitchUsbToWifi,
+                    onConnectWifi = onConnectWifi,
+                )
+            }
+            DebugLogPanel(
+                logs = uiState.logs,
+                isExpanded = true,
+                showExpandToggle = false,
+                onToggleExpand = {},
+                onCopyLogs = onCopyLogs,
+                onClearLogs = onClearLogs,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            )
+        }
+    } else {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 600.dp)
+                    .align(Alignment.TopCenter)
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                ConnectionPanel(
+                    connectionState = uiState.connectionState,
+                    rsaKeyFingerprint = uiState.rsaKeyFingerprint,
+                    onRequestPermission = onRequestPermission,
+                    onConnectUsb = onConnectUsb,
+                    onReconnectWifi = onReconnectWifi,
+                    onCancelConnect = onCancelConnect,
+                    onDisconnect = onDisconnect,
+                    onScanUsb = onScanUsb,
+                )
+                WirelessAdbPanel(
+                    connectionState = uiState.connectionState,
+                    wirelessState = uiState.wirelessState,
+                    onIpChange = onWirelessIpChange,
+                    onPortChange = onWirelessPortChange,
+                    onSwitchUsbToWifi = onSwitchUsbToWifi,
+                    onConnectWifi = onConnectWifi,
+                )
+                DebugLogPanel(
+                    logs = uiState.logs,
+                    isExpanded = logExpanded,
+                    showExpandToggle = true,
+                    onToggleExpand = onToggleLogExpand,
+                    onCopyLogs = onCopyLogs,
+                    onClearLogs = onClearLogs,
+                    fixedHeight = if (logExpanded) 380.dp else 210.dp,
+                )
             }
         }
     }
@@ -227,14 +458,37 @@ private fun DroidBridgeScreenPreview() {
                     DebugLogEntry(2, "12:00:01.145", AdbLogLevel.INFO, "USB", "USB bus scan complete: no OTG devices attached"),
                 ),
             ),
+            onSelectTab = {},
             onScanUsb = {},
             onRequestPermission = {},
-            onConnect = {},
+            onConnectUsb = {},
             onCancelConnect = {},
             onDisconnect = {},
-            onPickApk = {},
-            onInstallApk = {},
-            onCancelInstall = {},
+            onWirelessIpChange = {},
+            onWirelessPortChange = {},
+            onSwitchUsbToWifi = {},
+            onConnectWifi = {},
+            onPickApks = {},
+            onStartQueue = {},
+            onCancelQueue = {},
+            onRemoveQueueItem = {},
+            onClearDoneQueue = {},
+            onRetryFailedQueue = {},
+            onLocalAppsSearchChange = {},
+            onToggleLocalSystemApps = {},
+            onRefreshLocalApps = {},
+            onEnqueueLocalApp = { _, _ -> },
+            onRemoteFilterChange = {},
+            onRemoteSearchChange = {},
+            onRefreshRemotePackages = {},
+            onLaunchRemoteApp = {},
+            onForceStopRemoteApp = {},
+            onClearRemoteAppData = {},
+            onUninstallRemoteApp = { _, _ -> },
+            onShellInputChange = {},
+            onRunShellCommand = {},
+            onClearShellHistory = {},
+            formatShellForClipboard = { "" },
             onClearLogs = {},
             formatLogsForClipboard = { "" },
         )

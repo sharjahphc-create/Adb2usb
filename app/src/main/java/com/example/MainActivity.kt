@@ -25,10 +25,10 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: DroidBridgeViewModel by viewModels()
 
-    private val openApkLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        viewModel.onApkPicked(uri)
+    private val openApksLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        viewModel.onApksPicked(uris)
     }
 
     private val usbPermissionReceiver = object : BroadcastReceiver() {
@@ -69,13 +69,25 @@ class MainActivity : ComponentActivity() {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 DroidBridgeScreen(
                     uiState = uiState,
+                    onSelectTab = { viewModel.selectTab(it) },
                     onScanUsb = { viewModel.scanUsbDevices(autoConnectIfPermitted = true) },
                     onRequestPermission = { viewModel.requestUsbPermission(it) },
-                    onConnect = { viewModel.connectToDevice(it) },
+                    onConnectUsb = { viewModel.connectToUsbDevice(it) },
                     onCancelConnect = { viewModel.cancelConnection() },
                     onDisconnect = { viewModel.disconnect() },
-                    onPickApk = {
-                        openApkLauncher.launch(
+                    onWirelessIpChange = { viewModel.updateWirelessHostIp(it) },
+                    onWirelessPortChange = { viewModel.updateWirelessPort(it) },
+                    onSwitchUsbToWifi = { viewModel.switchUsbToWirelessAdb() },
+                    onConnectWifi = { target ->
+                        if (target != null && target.contains(':')) {
+                            val parts = target.split(':')
+                            viewModel.connectToWifiAdb(parts[0], parts.getOrNull(1)?.toIntOrNull())
+                        } else {
+                            viewModel.connectToWifiAdb()
+                        }
+                    },
+                    onPickApks = {
+                        openApksLauncher.launch(
                             arrayOf(
                                 "application/vnd.android.package-archive",
                                 "application/octet-stream",
@@ -83,8 +95,30 @@ class MainActivity : ComponentActivity() {
                             ),
                         )
                     },
-                    onInstallApk = { viewModel.startApkInstall() },
-                    onCancelInstall = { viewModel.cancelApkInstall() },
+                    onStartQueue = { viewModel.startBatchInstall() },
+                    onCancelQueue = { viewModel.cancelBatchInstall() },
+                    onRemoveQueueItem = { viewModel.removeQueueItem(it) },
+                    onClearDoneQueue = { viewModel.clearCompletedQueueItems() },
+                    onRetryFailedQueue = { viewModel.retryFailedQueueItems() },
+                    onLocalAppsSearchChange = { viewModel.updateLocalAppsSearch(it) },
+                    onToggleLocalSystemApps = { viewModel.toggleLocalSystemApps(it) },
+                    onRefreshLocalApps = { viewModel.loadLocalApps() },
+                    onEnqueueLocalApp = { app, immediate ->
+                        viewModel.enqueueLocalApp(app, immediate)
+                    },
+                    onRemoteFilterChange = { viewModel.setRemotePackageFilter(it) },
+                    onRemoteSearchChange = { viewModel.updateRemoteAppsSearch(it) },
+                    onRefreshRemotePackages = { viewModel.refreshRemotePackages() },
+                    onLaunchRemoteApp = { viewModel.launchRemotePackage(it) },
+                    onForceStopRemoteApp = { viewModel.forceStopRemotePackage(it) },
+                    onClearRemoteAppData = { viewModel.clearRemotePackageData(it) },
+                    onUninstallRemoteApp = { pkg, userZero ->
+                        viewModel.uninstallRemotePackage(pkg, userZero)
+                    },
+                    onShellInputChange = { viewModel.updateShellInput(it) },
+                    onRunShellCommand = { viewModel.runShellCommand(it) },
+                    onClearShellHistory = { viewModel.clearShellHistory() },
+                    formatShellForClipboard = { viewModel.formatShellForClipboard() },
                     onClearLogs = { viewModel.clearLogs() },
                     formatLogsForClipboard = { viewModel.formatLogsForClipboard() },
                 )
