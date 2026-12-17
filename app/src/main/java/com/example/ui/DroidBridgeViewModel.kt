@@ -1,25 +1,39 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Uri
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.adb.AdCleanerManager
 import com.example.adb.AdbClient
 import com.example.adb.AdbDisconnectedException
 import com.example.adb.AdbKeyManager
 import com.example.adb.AdbLogLevel
 import com.example.adb.AdbLogger
+import com.example.adb.AdbQrParser
 import com.example.adb.AdbUnauthorizedException
+import com.example.adb.AdbWirelessPairingClient
+import com.example.adb.DebloatItemStatus
+import com.example.adb.ParsedAdbQr
+import com.example.adb.PrivateDnsPreset
 import com.example.adb.RemotePackageFilter
 import com.example.adb.RemotePackageManager
 import com.example.adb.SplitApkPart
 import com.example.adb.TcpAdbTransport
+import com.example.usb.AdbNsdDiscovery
 import com.example.usb.ApkDocumentHelper
+import com.example.usb.DiscoveredWirelessService
 import com.example.usb.LocalAppExtractor
 import com.example.usb.LocalInstalledApp
+import com.example.usb.LocalNetworkHelper
+import com.example.usb.SelfPairingNotificationHelper
 import com.example.usb.UsbAdbDevice
 import com.example.usb.UsbAdbScanner
 import com.example.usb.UsbAdbTransport
@@ -61,8 +75,11 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
     private var activeUsbDevice: UsbAdbDevice? = null
 
     private var connectJob: Job? = null
+    private var pairingJob: Job? = null
     private var batchInstallJob: Job? = null
     private var remoteAppsJob: Job? = null
+    private var debloatJob: Job? = null
+    private var adCleanerJob: Job? = null
     private var shellJob: Job? = null
     private var localAppsLoaded = false
 
@@ -70,8 +87,78 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
         appendLog(level, tag, message)
     }
 
+    private val nsdDiscovery = AdbNsdDiscovery(appContext, adbLogger)
+    private val pairingClient = AdbWirelessPairingClient(keyManager, adbLogger)
+    private val selfPairingNotifications = SelfPairingNotificationHelper(appContext)
+    private var lastNotifiedSelfPairPort: Int? = null
+
+    private val selfPairReplyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != SelfPairingNotificationHelper.ACTION_SELF_PAIR_REPLY) return
+            val code = SelfPairingNotificationHelper.extractPairingCode(intent)?.filter { it.isDigit() }
+            val host = intent.getStringExtra(SelfPairingNotificationHelper.EXTRA_HOST_IP)
+            val port = intent.getIntExtra(SelfPairingNotificationHelper.EXTRA_PAIRING_PORT, -1)
+            if (!code.isNullOrBlank() && port in 1..65535) {
+                appendLog(AdbLogLevel.INFO, TAG_SELF, "Received 6-digit pairing code from notification for port $port")
+                submitSelfPairing(
+                    hostOverride = host,
+                    portOverride = port,
+                    codeOverride = code,
+                    fromNotification = true,
+                )
+            }
+        }
+    }
+
     init {
+        registerSelfPairReceiver()
+        refreshSelfPairingEnvironment()
         initializeKeyAndScan()
+        startWirelessDiscovery()
+    }
+
+    private fun registerSelfPairReceiver() {
+        ContextCompat.registerReceiver(
+            appContext,
+            selfPairReplyReceiver,
+            IntentFilter(SelfPairingNotificationHelper.ACTION_SELF_PAIR_REPLY),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
+    private fun startWirelessDiscovery() {
+        nsdDiscovery.start()
+        viewModelScope.launch {
+            nsdDiscovery.connectServices.collect { services ->
+                val localIps = LocalNetworkHelper.getLocalIpv4Addresses()
+                val localConnect = services.firstOrNull { LocalNetworkHelper.isLocalHostIp(it.hostIp, localIps) }
+                _uiState.update { state ->
+                    state.copy(
+                        wirelessState = state.wirelessState.copy(discoveredDevices = services),
+                        selfPairing = state.selfPairing.copy(detectedLocalConnectService = localConnect),
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            nsdDiscovery.pairingServices.collect { pairingServices ->
+                val localIps = LocalNetworkHelper.getLocalIpv4Addresses()
+                val localPair = pairingServices.firstOrNull { LocalNetworkHelper.isLocalHostIp(it.hostIp, localIps) }
+                _uiState.update { state ->
+                    state.copy(
+                        selfPairing = state.selfPairing.copy(
+                            detectedLocalPairingService = localPair,
+                            manualPort = if (localPair != null) localPair.port.toString() else state.selfPairing.manualPort,
+                        ),
+                    )
+                }
+                if (localPair != null && _uiState.value.selfPairing.isListeningForPairing && lastNotifiedSelfPairPort != localPair.port) {
+                    lastNotifiedSelfPairPort = localPair.port
+                    appendLog(AdbLogLevel.INFO, TAG_SELF, "Detected this phone's pairing service on ${localPair.endpoint}")
+                    selfPairingNotifications.showEnterPairingCodePrompt(localPair.hostIp, localPair.port)
+                }
+            }
+        }
     }
 
     private fun initializeKeyAndScan() {
@@ -410,6 +497,393 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun updatePairingHostIp(ip: String) {
+        _uiState.update {
+            it.copy(wirelessState = it.wirelessState.copy(pairingHostIp = ip, statusHint = null, isErrorHint = false))
+        }
+    }
+
+    fun updatePairingPort(port: String) {
+        val digitsOnly = port.filter { it.isDigit() }.take(5)
+        _uiState.update {
+            it.copy(wirelessState = it.wirelessState.copy(pairingPort = digitsOnly, statusHint = null, isErrorHint = false))
+        }
+    }
+
+    fun updatePairingCode(code: String) {
+        val digitsOnly = code.filter { it.isDigit() }.take(8)
+        _uiState.update {
+            it.copy(wirelessState = it.wirelessState.copy(pairingCode = digitsOnly, statusHint = null, isErrorHint = false))
+        }
+    }
+
+    fun refreshWirelessDiscovery() {
+        appendLog(AdbLogLevel.INFO, TAG_WIFI, "Refreshing Wi-Fi mDNS Wireless Debugging discovery…")
+        nsdDiscovery.restart()
+    }
+
+    fun connectToDiscoveredWireless(service: DiscoveredWirelessService) {
+        val isLocal = LocalNetworkHelper.isLocalHostIp(service.hostIp)
+        connectToWifiAdb(service.hostIp, service.port, isSelfDevice = isLocal)
+    }
+
+    // region This Device (Self-Pairing Mode)
+
+    fun refreshSelfPairingEnvironment() {
+        val devEnabled = LocalNetworkHelper.isDeveloperOptionsEnabled(appContext)
+        _uiState.update {
+            it.copy(selfPairing = it.selfPairing.copy(isDeveloperOptionsEnabled = devEnabled))
+        }
+    }
+
+    fun startSelfPairingListening(openSettings: Boolean) {
+        refreshSelfPairingEnvironment()
+        lastNotifiedSelfPairPort = null
+        nsdDiscovery.restart()
+
+        val existingPair = _uiState.value.selfPairing.detectedLocalPairingService
+        _uiState.update {
+            it.copy(
+                selfPairing = it.selfPairing.copy(
+                    isListeningForPairing = true,
+                    statusMessage = null,
+                    isError = false,
+                ),
+            )
+        }
+
+        if (existingPair != null) {
+            lastNotifiedSelfPairPort = existingPair.port
+            selfPairingNotifications.showEnterPairingCodePrompt(existingPair.hostIp, existingPair.port)
+        } else {
+            selfPairingNotifications.showWaitingForPairingCode()
+        }
+        appendLog(AdbLogLevel.INFO, TAG_SELF, "Started This Device pairing listener (waiting for Wireless Debugging)")
+
+        if (openSettings) {
+            LocalNetworkHelper.openDeveloperOptions(appContext)
+        }
+    }
+
+    fun stopSelfPairingListening() {
+        lastNotifiedSelfPairPort = null
+        selfPairingNotifications.cancel()
+        _uiState.update {
+            it.copy(
+                selfPairing = it.selfPairing.copy(
+                    isListeningForPairing = false,
+                    statusMessage = null,
+                    isError = false,
+                ),
+            )
+        }
+    }
+
+    fun openDeveloperOptions() {
+        LocalNetworkHelper.openDeveloperOptions(appContext)
+    }
+
+    fun openAboutPhoneSettings() {
+        LocalNetworkHelper.openAboutPhone(appContext)
+    }
+
+    fun updateSelfPairingPort(port: String) {
+        val digits = port.filter { it.isDigit() }.take(5)
+        _uiState.update {
+            it.copy(selfPairing = it.selfPairing.copy(manualPort = digits, statusMessage = null, isError = false))
+        }
+    }
+
+    fun updateSelfPairingCode(code: String) {
+        val digits = code.filter { it.isDigit() }.take(8)
+        _uiState.update {
+            it.copy(selfPairing = it.selfPairing.copy(manualCode = digits, statusMessage = null, isError = false))
+        }
+    }
+
+    fun connectToThisDevice() {
+        val svc = _uiState.value.selfPairing.detectedLocalConnectService
+        if (svc == null) {
+            _uiState.update {
+                it.copy(
+                    selfPairing = it.selfPairing.copy(
+                        statusMessage = "Turn on Wireless debugging in Developer Options first.",
+                        isError = true,
+                    ),
+                )
+            }
+            return
+        }
+        connectToWifiAdb(svc.hostIp, svc.port, isSelfDevice = true)
+    }
+
+    fun submitSelfPairing(
+        hostOverride: String? = null,
+        portOverride: Int? = null,
+        codeOverride: String? = null,
+        fromNotification: Boolean = false,
+    ) {
+        val sp = _uiState.value.selfPairing
+        val detected = sp.detectedLocalPairingService
+        val host = hostOverride ?: detected?.hostIp ?: "127.0.0.1"
+        val port = portOverride ?: sp.manualPort.toIntOrNull() ?: detected?.port
+        val code = (codeOverride ?: sp.manualCode).trim()
+
+        if (port == null || port !in 1..65535 || code.isEmpty()) {
+            val err = "Enter both the pairing port and the 6-digit code shown on screen."
+            if (fromNotification) {
+                selfPairingNotifications.showPairingResult(succeeded = false, message = err)
+            }
+            _uiState.update {
+                it.copy(selfPairing = it.selfPairing.copy(statusMessage = err, isError = true))
+            }
+            return
+        }
+
+        pairingJob?.cancel()
+        _uiState.update {
+            it.copy(
+                selfPairing = it.selfPairing.copy(
+                    isPairing = true,
+                    statusMessage = "Pairing with this phone ($host:$port)…",
+                    isError = false,
+                ),
+            )
+        }
+
+        pairingJob = viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    pairingClient.pair(
+                        host = host,
+                        pairingPort = port,
+                        pairingCode = code,
+                    )
+                }
+
+                appendLog(AdbLogLevel.INFO, TAG_SELF, "Successfully paired with this phone ($host:$port)!")
+                _uiState.update {
+                    it.copy(
+                        selfPairing = it.selfPairing.copy(
+                            isListeningForPairing = false,
+                            manualCode = "",
+                            statusMessage = "Paired! Connecting to Wireless Debugging on this phone…",
+                            isError = false,
+                        ),
+                    )
+                }
+
+                val localIps = LocalNetworkHelper.getLocalIpv4Addresses()
+                val connectService = _uiState.value.selfPairing.detectedLocalConnectService
+                    ?: nsdDiscovery.awaitConnectServiceForHost(host, timeoutMs = 8_000L)
+                    ?: nsdDiscovery.connectServices.value.firstOrNull {
+                        LocalNetworkHelper.isLocalHostIp(it.hostIp, localIps)
+                    }
+
+                _uiState.update { it.copy(selfPairing = it.selfPairing.copy(isPairing = false)) }
+                lastNotifiedSelfPairPort = null
+
+                if (connectService != null) {
+                    selfPairingNotifications.showPairingResult(
+                        succeeded = true,
+                        message = "Connected to this phone (${connectService.endpoint}). Tap to return to DroidBridge.",
+                    )
+                    connectToWifiAdb(connectService.hostIp, connectService.port, isSelfDevice = true)
+                } else {
+                    val okMsg = "Paired with this phone! Return to DroidBridge and tap Connect to This Phone."
+                    selfPairingNotifications.showPairingResult(succeeded = true, message = okMsg)
+                    _uiState.update {
+                        it.copy(selfPairing = it.selfPairing.copy(statusMessage = okMsg, isError = false))
+                    }
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(selfPairing = it.selfPairing.copy(isPairing = false)) }
+            } catch (e: Exception) {
+                val msg = e.message ?: "Could not pair with this phone. Check the 6-digit code and try again."
+                appendLog(AdbLogLevel.ERROR, TAG_SELF, msg)
+                selfPairingNotifications.showPairingResult(succeeded = false, message = msg)
+                _uiState.update {
+                    it.copy(
+                        selfPairing = it.selfPairing.copy(
+                            isPairing = false,
+                            statusMessage = msg,
+                            isError = true,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    // endregion
+
+    fun onQrCodeScanned(rawQr: String) {
+        val parsed = AdbQrParser.parse(rawQr)
+        if (parsed == null) {
+            appendLog(AdbLogLevel.WARN, TAG_QR, "Scanned QR code is not a valid Android ADB QR payload")
+            _uiState.update {
+                it.copy(
+                    wirelessState = it.wirelessState.copy(
+                        statusHint = "Unrecognized QR code. Open Wireless debugging → Pair device with QR code on Phone B.",
+                        isErrorHint = true,
+                    ),
+                )
+            }
+            return
+        }
+
+        when (parsed) {
+            is ParsedAdbQr.DirectTcpQr -> {
+                appendLog(AdbLogLevel.INFO, TAG_QR, "Scanned direct TCP ADB QR: ${parsed.host}:${parsed.port}")
+                connectToWifiAdb(parsed.host, parsed.port)
+            }
+
+            is ParsedAdbQr.PairingQr -> {
+                appendLog(AdbLogLevel.INFO, TAG_QR, "Scanned Android 11+ ADB Pairing QR (service=${parsed.serviceName})")
+                pairViaQrService(parsed.serviceName, parsed.password)
+            }
+        }
+    }
+
+    private fun pairViaQrService(serviceName: String, password: String) {
+        pairingJob?.cancel()
+        _uiState.update {
+            it.copy(
+                wirelessState = it.wirelessState.copy(
+                    isPairing = true,
+                    statusHint = "Looking for Phone B ($serviceName) on local Wi-Fi…",
+                    isErrorHint = false,
+                ),
+            )
+        }
+
+        pairingJob = viewModelScope.launch {
+            try {
+                // Ensure mDNS discovery is active and wait for Phone B's _adb-tls-pairing._tcp advertisement
+                val pairingService = nsdDiscovery.awaitPairingService(serviceName, timeoutMs = 15_000L)
+                if (pairingService == null) {
+                    val msg = "Could not find $serviceName on Wi-Fi. Keep both phones on the same Wi-Fi and leave the QR screen open."
+                    appendLog(AdbLogLevel.WARN, TAG_QR, msg)
+                    _uiState.update {
+                        it.copy(
+                            wirelessState = it.wirelessState.copy(
+                                isPairing = false,
+                                statusHint = msg,
+                                isErrorHint = true,
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+
+                performPairingAndAutoConnect(
+                    hostIp = pairingService.hostIp,
+                    pairingPort = pairingService.port,
+                    pairingCode = password,
+                )
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(wirelessState = it.wirelessState.copy(isPairing = false)) }
+            }
+        }
+    }
+
+    fun submitManualPairing() {
+        val ws = _uiState.value.wirelessState
+        val host = ws.pairingHostIp.trim()
+        val port = ws.pairingPort.toIntOrNull()
+        val code = ws.pairingCode.trim()
+
+        if (host.isEmpty() || port == null || port !in 1..65535 || code.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    wirelessState = it.wirelessState.copy(
+                        statusHint = "Enter Phone B's IP, pairing port, and 6-digit pairing code.",
+                        isErrorHint = true,
+                    ),
+                )
+            }
+            return
+        }
+
+        pairingJob?.cancel()
+        pairingJob = viewModelScope.launch {
+            performPairingAndAutoConnect(hostIp = host, pairingPort = port, pairingCode = code)
+        }
+    }
+
+    private suspend fun performPairingAndAutoConnect(
+        hostIp: String,
+        pairingPort: Int,
+        pairingCode: String,
+    ) {
+        _uiState.update {
+            it.copy(
+                wirelessState = it.wirelessState.copy(
+                    isPairing = true,
+                    statusHint = "Pairing with $hostIp:$pairingPort via TLS 1.3 + SPAKE2…",
+                    isErrorHint = false,
+                ),
+            )
+        }
+
+        try {
+            withContext(Dispatchers.IO) {
+                pairingClient.pair(
+                    host = hostIp,
+                    pairingPort = pairingPort,
+                    pairingCode = pairingCode,
+                )
+            }
+
+            _uiState.update {
+                it.copy(
+                    wirelessState = it.wirelessState.copy(
+                        hostIp = hostIp,
+                        pairingCode = "",
+                        statusHint = "Paired with $hostIp! Finding Wireless Debugging connect port…",
+                        isErrorHint = false,
+                    ),
+                )
+            }
+
+            val connectService = nsdDiscovery.awaitConnectServiceForHost(hostIp, timeoutMs = 10_000L)
+            _uiState.update { it.copy(wirelessState = it.wirelessState.copy(isPairing = false)) }
+
+            if (connectService != null) {
+                appendLog(
+                    AdbLogLevel.INFO,
+                    TAG_WIFI,
+                    "Auto-connecting to paired device at ${connectService.endpoint}",
+                )
+                connectToWifiAdb(connectService.hostIp, connectService.port)
+            } else {
+                _uiState.update {
+                    it.copy(
+                        wirelessState = it.wirelessState.copy(
+                            hostIp = hostIp,
+                            statusHint = "Paired with $hostIp! Enter Phone B's Wireless Debugging port and tap Connect Wi-Fi.",
+                            isErrorHint = false,
+                        ),
+                    )
+                }
+            }
+        } catch (_: CancellationException) {
+            _uiState.update { it.copy(wirelessState = it.wirelessState.copy(isPairing = false)) }
+        } catch (e: Exception) {
+            val msg = e.message ?: "Wireless pairing failed"
+            appendLog(AdbLogLevel.ERROR, TAG_QR, "Pairing error: $msg")
+            _uiState.update {
+                it.copy(
+                    wirelessState = it.wirelessState.copy(
+                        isPairing = false,
+                        statusHint = msg,
+                        isErrorHint = true,
+                    ),
+                )
+            }
+        }
+    }
+
     /**
      * Enables `adb tcpip <port>` on a currently USB-connected Phone B, discovers its Wi-Fi IP,
      * and optionally connects straight over Wi-Fi so the user can unplug the USB cable.
@@ -497,9 +971,11 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
     fun connectToWifiAdb(
         hostOverride: String? = null,
         portOverride: Int? = null,
+        isSelfDevice: Boolean? = null,
     ) {
         val host = (hostOverride ?: _uiState.value.wirelessState.hostIp).trim()
         val port = portOverride ?: _uiState.value.wirelessState.port.toIntOrNull()
+        val selfMode = isSelfDevice ?: LocalNetworkHelper.isLocalHostIp(host)
 
         if (host.isEmpty()) {
             _uiState.update {
@@ -529,8 +1005,9 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update {
             it.copy(
                 connectionState = ConnectionUiState.Connecting(
-                    label = endpoint,
+                    label = if (selfMode) "This Phone ($endpoint)" else endpoint,
                     wifiTarget = endpoint,
+                    isSelfDevice = selfMode,
                 ),
                 wirelessState = it.wirelessState.copy(
                     hostIp = host,
@@ -539,6 +1016,8 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
                     isErrorHint = false,
                 ),
                 remoteApps = it.remoteApps.copy(packages = emptyList(), errorMessage = null),
+                debloater = DebloaterUiState(),
+                adCleaner = AdCleanerUiState(),
             )
         }
 
@@ -558,10 +1037,11 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
                             _uiState.update {
                                 it.copy(
                                     connectionState = ConnectionUiState.Unauthorized(
-                                        label = endpoint,
+                                        label = if (selfMode) "This Phone" else endpoint,
                                         wifiTarget = endpoint,
+                                        isSelfDevice = selfMode,
                                         awaitingApproval = true,
-                                        detailMessage = "Sent host RSA public key over Wi-Fi. Tap Allow on Phone B.",
+                                        detailMessage = "Sent host RSA public key over Wi-Fi. Tap Allow on the debugging prompt.",
                                     ),
                                 )
                             }
@@ -574,11 +1054,25 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
                         connectionState = ConnectionUiState.Connected(
                             session = session,
                             wifiEndpoint = endpoint,
+                            isSelfDevice = selfMode,
                         ),
                         wirelessState = it.wirelessState.copy(
-                            statusHint = "Connected over Wi-Fi ($endpoint). You can safely unplug USB.",
+                            statusHint = if (selfMode) {
+                                "Connected to this phone ($endpoint)."
+                            } else {
+                                "Connected over Wi-Fi ($endpoint). You can safely unplug USB."
+                            },
                             isErrorHint = false,
                         ),
+                        selfPairing = if (selfMode) {
+                            it.selfPairing.copy(
+                                isListeningForPairing = false,
+                                statusMessage = null,
+                                isError = false,
+                            )
+                        } else {
+                            it.selfPairing
+                        },
                     )
                 }
             } catch (_: CancellationException) {
@@ -588,10 +1082,11 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update {
                     it.copy(
                         connectionState = ConnectionUiState.Unauthorized(
-                            label = endpoint,
+                            label = if (selfMode) "This Phone" else endpoint,
                             wifiTarget = endpoint,
+                            isSelfDevice = selfMode,
                             awaitingApproval = false,
-                            detailMessage = e.message ?: "Phone B is unauthorized over Wi-Fi.",
+                            detailMessage = e.message ?: "Device is unauthorized over Wi-Fi.",
                         ),
                     )
                 }
@@ -633,6 +1128,8 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
             it.copy(
                 isBatchInstalling = false,
                 remoteApps = it.remoteApps.copy(packages = emptyList(), isLoading = false, busyPackage = null),
+                debloater = DebloaterUiState(),
+                adCleaner = AdCleanerUiState(),
             )
         }
         if (dev != null && runCatching { usbManager.deviceList.containsKey(dev.deviceName) }.getOrDefault(false)) {
@@ -1052,6 +1549,466 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
 
     // endregion
 
+    // region Safe Debloater & Pop-Up Ad Cleaner
+
+    fun setDebloatFilter(filter: DebloatFilter) {
+        _uiState.update {
+            it.copy(
+                debloater = it.debloater.copy(
+                    filter = filter,
+                    selectedPackages = emptySet(),
+                    statusMessage = null,
+                    isError = false,
+                ),
+            )
+        }
+    }
+
+    fun updateDebloatSearch(query: String) {
+        _uiState.update { it.copy(debloater = it.debloater.copy(searchQuery = query)) }
+    }
+
+    fun toggleDebloatSelection(packageName: String) {
+        _uiState.update { state ->
+            val current = state.debloater.selectedPackages
+            val next = if (packageName in current) current - packageName else current + packageName
+            state.copy(debloater = state.debloater.copy(selectedPackages = next))
+        }
+    }
+
+    fun selectRecommendedBloat() {
+        _uiState.update { state ->
+            val recommended = state.debloater.packages
+                .filter { it.status == DebloatItemStatus.ACTIVE && it.isRecommendedBloat && !it.isProtected }
+                .map { it.packageName }
+                .toSet()
+            state.copy(debloater = state.debloater.copy(selectedPackages = recommended))
+        }
+    }
+
+    fun clearDebloatSelection() {
+        _uiState.update { it.copy(debloater = it.debloater.copy(selectedPackages = emptySet())) }
+    }
+
+    fun refreshDebloatPackages() {
+        val client = activeClient ?: return
+        debloatJob?.cancel()
+        _uiState.update {
+            it.copy(debloater = it.debloater.copy(isLoading = true, statusMessage = null, isError = false))
+        }
+        debloatJob = viewModelScope.launch {
+            try {
+                val entries = withContext(Dispatchers.IO) {
+                    AdCleanerManager.loadDebloatPackages(client)
+                }
+                val bloatCount = entries.count { it.status == DebloatItemStatus.ACTIVE && it.isRecommendedBloat }
+                appendLog(AdbLogLevel.INFO, TAG_DEBLOAT, "Scanned ${entries.size} system packages ($bloatCount recommended bloat/ads)")
+                _uiState.update {
+                    it.copy(
+                        debloater = it.debloater.copy(
+                            packages = entries,
+                            selectedPackages = emptySet(),
+                            isLoading = false,
+                        ),
+                    )
+                }
+            } catch (_: CancellationException) {
+                // Ignored
+            } catch (e: AdbDisconnectedException) {
+                handleUnexpectedDisconnect(e.message ?: "Connection lost")
+            } catch (e: Exception) {
+                val msg = e.message ?: "Failed to scan system packages"
+                appendLog(AdbLogLevel.ERROR, TAG_DEBLOAT, msg)
+                _uiState.update {
+                    it.copy(debloater = it.debloater.copy(isLoading = false, statusMessage = msg, isError = true))
+                }
+            }
+        }
+    }
+
+    fun disableDebloatPackages(packages: List<String>) {
+        runDebloatBatchAction(packages, removeForUserZero = false)
+    }
+
+    fun removeDebloatPackages(packages: List<String>) {
+        runDebloatBatchAction(packages, removeForUserZero = true)
+    }
+
+    private fun runDebloatBatchAction(packages: List<String>, removeForUserZero: Boolean) {
+        val client = activeClient ?: return
+        if (packages.isEmpty()) return
+        debloatJob?.cancel()
+        _uiState.update {
+            it.copy(debloater = it.debloater.copy(isRunningAction = true, statusMessage = null, isError = false))
+        }
+        debloatJob = viewModelScope.launch {
+            try {
+                var succeededCount = 0
+                var failedCount = 0
+                var lastFailure = ""
+                withContext(Dispatchers.IO) {
+                    for (pkg in packages) {
+                        val res = runCatching {
+                            if (removeForUserZero) {
+                                AdCleanerManager.removeForUserZero(client, pkg)
+                            } else {
+                                AdCleanerManager.disablePackage(client, pkg)
+                            }
+                        }.getOrElse { err ->
+                            com.example.adb.RemotePackageActionResult(
+                                packageName = pkg,
+                                actionLabel = if (removeForUserZero) "Remove" else "Disable",
+                                succeeded = false,
+                                rawOutput = err.message ?: "Failed",
+                            )
+                        }
+                        appendLog(
+                            if (res.succeeded) AdbLogLevel.INFO else AdbLogLevel.WARN,
+                            TAG_DEBLOAT,
+                            "${res.actionLabel} $pkg -> ${res.rawOutput}",
+                        )
+                        if (res.succeeded) succeededCount++ else {
+                            failedCount++
+                            lastFailure = "${pkg}: ${res.rawOutput}"
+                        }
+                    }
+                }
+                val updatedEntries = withContext(Dispatchers.IO) {
+                    AdCleanerManager.loadDebloatPackages(client)
+                }
+                val verb = if (removeForUserZero) "Removed" else "Disabled"
+                val summary = if (failedCount == 0) {
+                    "$verb $succeededCount package(s). Restore anytime under Restore."
+                } else {
+                    "$verb $succeededCount, failed $failedCount ($lastFailure)"
+                }
+                _uiState.update {
+                    it.copy(
+                        debloater = it.debloater.copy(
+                            packages = updatedEntries,
+                            selectedPackages = emptySet(),
+                            isRunningAction = false,
+                            statusMessage = summary,
+                            isError = failedCount > 0 && succeededCount == 0,
+                        ),
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(debloater = it.debloater.copy(isRunningAction = false)) }
+            } catch (e: AdbDisconnectedException) {
+                handleUnexpectedDisconnect(e.message ?: "Connection lost")
+            } catch (e: Exception) {
+                val msg = e.message ?: "Debloat action failed"
+                appendLog(AdbLogLevel.ERROR, TAG_DEBLOAT, msg)
+                _uiState.update {
+                    it.copy(debloater = it.debloater.copy(isRunningAction = false, statusMessage = msg, isError = true))
+                }
+            }
+        }
+    }
+
+    fun restoreDebloatPackage(packageName: String) {
+        val client = activeClient ?: return
+        debloatJob?.cancel()
+        _uiState.update {
+            it.copy(debloater = it.debloater.copy(isRunningAction = true, statusMessage = null, isError = false))
+        }
+        debloatJob = viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    AdCleanerManager.restorePackage(client, packageName)
+                }
+                appendLog(
+                    if (res.succeeded) AdbLogLevel.INFO else AdbLogLevel.ERROR,
+                    TAG_DEBLOAT,
+                    "Restore $packageName -> ${res.rawOutput}",
+                )
+                val updatedEntries = withContext(Dispatchers.IO) {
+                    AdCleanerManager.loadDebloatPackages(client)
+                }
+                _uiState.update {
+                    it.copy(
+                        debloater = it.debloater.copy(
+                            packages = updatedEntries,
+                            isRunningAction = false,
+                            statusMessage = if (res.succeeded) "Restored $packageName" else res.rawOutput,
+                            isError = !res.succeeded,
+                        ),
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(debloater = it.debloater.copy(isRunningAction = false)) }
+            } catch (e: AdbDisconnectedException) {
+                handleUnexpectedDisconnect(e.message ?: "Connection lost")
+            } catch (e: Exception) {
+                val msg = e.message ?: "Restore failed"
+                appendLog(AdbLogLevel.ERROR, TAG_DEBLOAT, msg)
+                _uiState.update {
+                    it.copy(debloater = it.debloater.copy(isRunningAction = false, statusMessage = msg, isError = true))
+                }
+            }
+        }
+    }
+
+    fun loadPrivateDnsStatus() {
+        val client = activeClient ?: return
+        viewModelScope.launch {
+            try {
+                val dns = withContext(Dispatchers.IO) {
+                    AdCleanerManager.getPrivateDnsStatus(client)
+                }
+                appendLog(AdbLogLevel.INFO, TAG_CLEANER, "Phone B Private DNS: ${dns.summaryText}")
+                _uiState.update { it.copy(adCleaner = it.adCleaner.copy(privateDnsStatus = dns)) }
+            } catch (e: AdbDisconnectedException) {
+                handleUnexpectedDisconnect(e.message ?: "Connection lost")
+            } catch (e: Exception) {
+                appendLog(AdbLogLevel.WARN, TAG_CLEANER, "Could not read Private DNS: ${e.message}")
+            }
+        }
+    }
+
+    fun detectForegroundPopupApp() {
+        val client = activeClient ?: return
+        adCleanerJob?.cancel()
+        _uiState.update {
+            it.copy(adCleaner = it.adCleaner.copy(isDetectingForeground = true, statusMessage = null, isError = false))
+        }
+        adCleanerJob = viewModelScope.launch {
+            try {
+                val fg = withContext(Dispatchers.IO) {
+                    AdCleanerManager.detectForegroundApp(client)
+                }
+                if (fg != null) {
+                    appendLog(AdbLogLevel.INFO, TAG_CLEANER, "Foreground app on Phone B: ${fg.packageName} (${fg.activityName ?: ""})")
+                    _uiState.update {
+                        it.copy(
+                            adCleaner = it.adCleaner.copy(
+                                detectedForeground = fg,
+                                isDetectingForeground = false,
+                                statusMessage = "Detected active app: ${fg.packageName}",
+                                isError = false,
+                            ),
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            adCleaner = it.adCleaner.copy(
+                                isDetectingForeground = false,
+                                statusMessage = "No foreground app window detected (is Phone B screen awake?).",
+                                isError = true,
+                            ),
+                        )
+                    }
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(adCleaner = it.adCleaner.copy(isDetectingForeground = false)) }
+            } catch (e: AdbDisconnectedException) {
+                handleUnexpectedDisconnect(e.message ?: "Connection lost")
+            } catch (e: Exception) {
+                val msg = e.message ?: "Failed to detect foreground app"
+                appendLog(AdbLogLevel.ERROR, TAG_CLEANER, msg)
+                _uiState.update {
+                    it.copy(adCleaner = it.adCleaner.copy(isDetectingForeground = false, statusMessage = msg, isError = true))
+                }
+            }
+        }
+    }
+
+    fun scanOverlaySuspects() {
+        val client = activeClient ?: return
+        adCleanerJob?.cancel()
+        _uiState.update {
+            it.copy(adCleaner = it.adCleaner.copy(isScanningOverlays = true, statusMessage = null, isError = false))
+        }
+        adCleanerJob = viewModelScope.launch {
+            try {
+                val suspects = withContext(Dispatchers.IO) {
+                    AdCleanerManager.scanOverlaySuspects(client)
+                }
+                appendLog(AdbLogLevel.INFO, TAG_CLEANER, "Overlay scan found ${suspects.size} app(s) with SYSTEM_ALERT_WINDOW allow")
+                _uiState.update {
+                    it.copy(
+                        adCleaner = it.adCleaner.copy(
+                            overlaySuspects = suspects,
+                            hasScannedOverlays = true,
+                            isScanningOverlays = false,
+                            statusMessage = "Found ${suspects.size} app(s) allowed to display over other apps.",
+                            isError = false,
+                        ),
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(adCleaner = it.adCleaner.copy(isScanningOverlays = false)) }
+            } catch (e: AdbDisconnectedException) {
+                handleUnexpectedDisconnect(e.message ?: "Connection lost")
+            } catch (e: Exception) {
+                val msg = e.message ?: "Overlay permission scan failed"
+                appendLog(AdbLogLevel.ERROR, TAG_CLEANER, msg)
+                _uiState.update {
+                    it.copy(adCleaner = it.adCleaner.copy(isScanningOverlays = false, statusMessage = msg, isError = true))
+                }
+            }
+        }
+    }
+
+    fun revokeOverlayForPackage(packageName: String) {
+        val client = activeClient ?: return
+        _uiState.update {
+            it.copy(adCleaner = it.adCleaner.copy(busyPackage = packageName, statusMessage = null, isError = false))
+        }
+        viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    AdCleanerManager.revokeOverlayPermission(client, packageName)
+                }
+                appendLog(
+                    if (res.succeeded) AdbLogLevel.INFO else AdbLogLevel.ERROR,
+                    TAG_CLEANER,
+                    "Revoke overlay $packageName -> ${res.rawOutput}",
+                )
+                _uiState.update { state ->
+                    state.copy(
+                        adCleaner = state.adCleaner.copy(
+                            busyPackage = null,
+                            overlaySuspects = if (res.succeeded) {
+                                state.adCleaner.overlaySuspects.filterNot { it.packageName == packageName }
+                            } else {
+                                state.adCleaner.overlaySuspects
+                            },
+                            statusMessage = if (res.succeeded) {
+                                "Blocked overlay permission & stopped $packageName"
+                            } else {
+                                res.rawOutput
+                            },
+                            isError = !res.succeeded,
+                        ),
+                    )
+                }
+            } catch (e: AdbDisconnectedException) {
+                handleUnexpectedDisconnect(e.message ?: "Connection lost")
+            } catch (e: Exception) {
+                val msg = e.message ?: "Could not revoke overlay permission"
+                appendLog(AdbLogLevel.ERROR, TAG_CLEANER, msg)
+                _uiState.update {
+                    it.copy(adCleaner = it.adCleaner.copy(busyPackage = null, statusMessage = msg, isError = true))
+                }
+            }
+        }
+    }
+
+    fun forceStopCleanerPackage(packageName: String) {
+        val client = activeClient ?: return
+        _uiState.update {
+            it.copy(adCleaner = it.adCleaner.copy(busyPackage = packageName, statusMessage = null, isError = false))
+        }
+        viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    RemotePackageManager.forceStopPackage(client, packageName)
+                }
+                appendLog(AdbLogLevel.INFO, TAG_CLEANER, "Force stop $packageName -> ${res.rawOutput}")
+                _uiState.update {
+                    it.copy(
+                        adCleaner = it.adCleaner.copy(
+                            busyPackage = null,
+                            statusMessage = res.rawOutput,
+                            isError = !res.succeeded,
+                        ),
+                    )
+                }
+            } catch (e: AdbDisconnectedException) {
+                handleUnexpectedDisconnect(e.message ?: "Connection lost")
+            } catch (e: Exception) {
+                val msg = e.message ?: "Force stop failed"
+                _uiState.update {
+                    it.copy(adCleaner = it.adCleaner.copy(busyPackage = null, statusMessage = msg, isError = true))
+                }
+            }
+        }
+    }
+
+    fun uninstallAdwarePackage(packageName: String) {
+        val client = activeClient ?: return
+        _uiState.update {
+            it.copy(adCleaner = it.adCleaner.copy(busyPackage = packageName, statusMessage = null, isError = false))
+        }
+        viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    val direct = RemotePackageManager.uninstallPackage(client, packageName, forCurrentUserOnly = false)
+                    if (direct.succeeded) direct else RemotePackageManager.uninstallPackage(client, packageName, forCurrentUserOnly = true)
+                }
+                appendLog(
+                    if (res.succeeded) AdbLogLevel.INFO else AdbLogLevel.ERROR,
+                    TAG_CLEANER,
+                    "Uninstall $packageName -> ${res.rawOutput}",
+                )
+                _uiState.update { state ->
+                    state.copy(
+                        adCleaner = state.adCleaner.copy(
+                            busyPackage = null,
+                            overlaySuspects = if (res.succeeded) {
+                                state.adCleaner.overlaySuspects.filterNot { it.packageName == packageName }
+                            } else {
+                                state.adCleaner.overlaySuspects
+                            },
+                            detectedForeground = if (res.succeeded && state.adCleaner.detectedForeground?.packageName == packageName) {
+                                null
+                            } else {
+                                state.adCleaner.detectedForeground
+                            },
+                            statusMessage = if (res.succeeded) "Uninstalled $packageName" else res.rawOutput,
+                            isError = !res.succeeded,
+                        ),
+                    )
+                }
+            } catch (e: AdbDisconnectedException) {
+                handleUnexpectedDisconnect(e.message ?: "Connection lost")
+            } catch (e: Exception) {
+                val msg = e.message ?: "Uninstall failed"
+                _uiState.update {
+                    it.copy(adCleaner = it.adCleaner.copy(busyPackage = null, statusMessage = msg, isError = true))
+                }
+            }
+        }
+    }
+
+    fun applyPrivateDnsPreset(preset: PrivateDnsPreset) {
+        val client = activeClient ?: return
+        _uiState.update {
+            it.copy(adCleaner = it.adCleaner.copy(isUpdatingDns = true, statusMessage = null, isError = false))
+        }
+        viewModelScope.launch {
+            try {
+                val status = withContext(Dispatchers.IO) {
+                    AdCleanerManager.applyPrivateDnsPreset(client, preset)
+                }
+                appendLog(AdbLogLevel.INFO, TAG_CLEANER, "Updated Phone B Private DNS -> ${status.summaryText}")
+                _uiState.update {
+                    it.copy(
+                        adCleaner = it.adCleaner.copy(
+                            privateDnsStatus = status,
+                            isUpdatingDns = false,
+                            statusMessage = "Private DNS set to ${status.summaryText}",
+                            isError = false,
+                        ),
+                    )
+                }
+            } catch (e: AdbDisconnectedException) {
+                handleUnexpectedDisconnect(e.message ?: "Connection lost")
+            } catch (e: Exception) {
+                val msg = e.message ?: "Failed to update Private DNS"
+                appendLog(AdbLogLevel.ERROR, TAG_CLEANER, msg)
+                _uiState.update {
+                    it.copy(adCleaner = it.adCleaner.copy(isUpdatingDns = false, statusMessage = msg, isError = true))
+                }
+            }
+        }
+    }
+
+    // endregion
+
     // region Interactive ADB Shell
 
     fun updateShellInput(command: String) {
@@ -1160,6 +2117,13 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
                 ),
                 isBatchInstalling = false,
                 remoteApps = it.remoteApps.copy(isLoading = false, busyPackage = null),
+                debloater = it.debloater.copy(isLoading = false, isRunningAction = false),
+                adCleaner = it.adCleaner.copy(
+                    isDetectingForeground = false,
+                    isScanningOverlays = false,
+                    isUpdatingDns = false,
+                    busyPackage = null,
+                ),
                 shell = it.shell.copy(isRunning = false),
             )
         }
@@ -1186,6 +2150,10 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
         batchInstallJob = null
         remoteAppsJob?.cancel()
         remoteAppsJob = null
+        debloatJob?.cancel()
+        debloatJob = null
+        adCleanerJob?.cancel()
+        adCleanerJob = null
         shellJob?.cancel()
         shellJob = null
         connectJob?.cancel()
@@ -1200,6 +2168,10 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
 
     override fun onCleared() {
         super.onCleared()
+        runCatching { appContext.unregisterReceiver(selfPairReplyReceiver) }
+        selfPairingNotifications.cancel()
+        pairingJob?.cancel()
+        nsdDiscovery.stop()
         teardownActiveSession()
     }
 
@@ -1209,10 +2181,14 @@ class DroidBridgeViewModel(application: Application) : AndroidViewModel(applicat
         private const val TAG_KEY = "KEY"
         private const val TAG_USB = "USB"
         private const val TAG_WIFI = "WIFI"
+        private const val TAG_SELF = "SELF"
+        private const val TAG_QR = "QR"
         private const val TAG_ADB = "ADB"
         private const val TAG_APK = "APK"
         private const val TAG_CLONE = "CLONE"
         private const val TAG_APPS = "APPS"
+        private const val TAG_DEBLOAT = "DEBLOAT"
+        private const val TAG_CLEANER = "CLEANER"
         private const val TAG_SHELL = "SHELL"
     }
 }

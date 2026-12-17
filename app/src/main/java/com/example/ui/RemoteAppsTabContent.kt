@@ -36,13 +36,19 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,15 +57,40 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.adb.PrivateDnsPreset
 import com.example.adb.RemotePackageEntry
 import com.example.adb.RemotePackageFilter
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalStatusColors
 
+data class DebloaterActions(
+    val onFilterChange: (DebloatFilter) -> Unit = {},
+    val onSearchChange: (String) -> Unit = {},
+    val onRefresh: () -> Unit = {},
+    val onToggleSelect: (String) -> Unit = {},
+    val onSelectRecommended: () -> Unit = {},
+    val onClearSelection: () -> Unit = {},
+    val onDisableSelected: (List<String>) -> Unit = {},
+    val onRemoveSelected: (List<String>) -> Unit = {},
+    val onRestorePackage: (String) -> Unit = {},
+)
+
+data class AdCleanerActions(
+    val onLoadDnsStatus: () -> Unit = {},
+    val onDetectForeground: () -> Unit = {},
+    val onScanOverlays: () -> Unit = {},
+    val onRevokeOverlay: (String) -> Unit = {},
+    val onForceStop: (String) -> Unit = {},
+    val onUninstallApp: (String) -> Unit = {},
+    val onApplyDnsPreset: (PrivateDnsPreset) -> Unit = {},
+)
+
 @Composable
 fun RemoteAppsTabContent(
     isConnected: Boolean,
     remoteApps: RemoteAppsUiState,
+    debloater: DebloaterUiState,
+    adCleaner: AdCleanerUiState,
     onFilterChange: (RemotePackageFilter) -> Unit,
     onSearchChange: (String) -> Unit,
     onRefresh: () -> Unit,
@@ -67,11 +98,14 @@ fun RemoteAppsTabContent(
     onForceStop: (String) -> Unit,
     onClearData: (String) -> Unit,
     onUninstall: (String, Boolean) -> Unit,
+    debloaterActions: DebloaterActions,
+    adCleanerActions: AdCleanerActions,
     modifier: Modifier = Modifier,
 ) {
     val statusColors = LocalStatusColors.current
     var pendingUninstall by remember { mutableStateOf<RemotePackageEntry?>(null) }
     var pendingClearData by remember { mutableStateOf<RemotePackageEntry?>(null) }
+    var activeSubTab by rememberSaveable { mutableIntStateOf(0) }
 
     if (!isConnected) {
         Box(
@@ -110,6 +144,15 @@ fun RemoteAppsTabContent(
         return
     }
 
+    LaunchedEffect(activeSubTab, isConnected) {
+        if (!isConnected) return@LaunchedEffect
+        if (activeSubTab == 1 && debloater.packages.isEmpty() && !debloater.isLoading) {
+            debloaterActions.onRefresh()
+        } else if (activeSubTab == 2 && adCleaner.privateDnsStatus == null && !adCleaner.isUpdatingDns) {
+            adCleanerActions.onLoadDnsStatus()
+        }
+    }
+
     val filtered = remember(remoteApps.packages, remoteApps.searchQuery) {
         val q = remoteApps.searchQuery.trim()
         if (q.isEmpty()) {
@@ -123,6 +166,59 @@ fun RemoteAppsTabContent(
         modifier = modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        val subTabLabels = listOf(
+            stringResource(R.string.subtab_packages),
+            stringResource(R.string.subtab_debloater),
+            stringResource(R.string.subtab_ad_cleaner),
+        )
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("apps_subtab_switcher"),
+        ) {
+            subTabLabels.forEachIndexed { index, label ->
+                SegmentedButton(
+                    selected = activeSubTab == index,
+                    onClick = { activeSubTab = index },
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = subTabLabels.size),
+                    modifier = Modifier.testTag("apps_subtab_$index"),
+                ) {
+                    Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+
+        when (activeSubTab) {
+            1 -> {
+                DebloaterPanel(
+                    debloater = debloater,
+                    onFilterChange = debloaterActions.onFilterChange,
+                    onSearchChange = debloaterActions.onSearchChange,
+                    onRefresh = debloaterActions.onRefresh,
+                    onToggleSelect = debloaterActions.onToggleSelect,
+                    onSelectRecommended = debloaterActions.onSelectRecommended,
+                    onClearSelection = debloaterActions.onClearSelection,
+                    onDisableSelected = debloaterActions.onDisableSelected,
+                    onRemoveSelected = debloaterActions.onRemoveSelected,
+                    onRestorePackage = debloaterActions.onRestorePackage,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            2 -> {
+                AdCleanerPanel(
+                    adCleaner = adCleaner,
+                    onDetectForeground = adCleanerActions.onDetectForeground,
+                    onScanOverlays = adCleanerActions.onScanOverlays,
+                    onRevokeOverlay = adCleanerActions.onRevokeOverlay,
+                    onForceStop = adCleanerActions.onForceStop,
+                    onUninstallApp = adCleanerActions.onUninstallApp,
+                    onApplyDnsPreset = adCleanerActions.onApplyDnsPreset,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            else -> {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -294,6 +390,8 @@ fun RemoteAppsTabContent(
                         )
                     }
                 }
+            }
+        }
             }
         }
     }

@@ -25,6 +25,13 @@ interface AdbTransport : Closeable {
         validateChecksum: Boolean = true,
     ): AdbMessage
 
+    fun supportsTlsUpgrade(): Boolean = false
+
+    @Throws(IOException::class)
+    fun upgradeToTls(sslContext: javax.net.ssl.SSLContext) {
+        throw UnsupportedOperationException("TLS upgrade not supported by this transport")
+    }
+
     companion object {
         const val DEFAULT_IO_TIMEOUT_MS = 5_000
     }

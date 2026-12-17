@@ -19,10 +19,12 @@ object AdbProtocol {
     const val A_CLSE = 0x45534c43 // "CLSE"
     const val A_WRTE = 0x45545257 // "WRTE"
     const val A_AUTH = 0x48545541 // "AUTH"
+    const val A_STLS = 0x534c5453 // "STLS"
 
     // Protocol versions
     const val VERSION_1_0_0 = 0x01000000
     const val VERSION_SKIP_CHECKSUM = 0x01000001
+    const val A_STLS_VERSION = 0x01000000
 
     // Maximum payload we advertise during CNXN
     const val MAX_DATA_ADVERTISED = 256 * 1024
@@ -56,6 +58,7 @@ object AdbProtocol {
         A_CLSE -> "CLSE"
         A_WRTE -> "WRTE"
         A_AUTH -> "AUTH"
+        A_STLS -> "STLS"
         else -> "0x${command.toUInt().toString(16).padStart(8, '0')}"
     }
 }

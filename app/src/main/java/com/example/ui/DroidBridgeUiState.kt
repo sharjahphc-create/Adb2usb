@@ -4,7 +4,11 @@ import android.net.Uri
 import com.example.adb.AdbLogLevel
 import com.example.adb.AdbSessionInfo
 import com.example.adb.ApkInstallOutcome
+import com.example.adb.DebloatPackageEntry
+import com.example.adb.ForegroundAppInfo
 import com.example.adb.InstallProgress
+import com.example.adb.OverlaySuspect
+import com.example.adb.PrivateDnsStatus
 import com.example.adb.RemotePackageActionResult
 import com.example.adb.RemotePackageEntry
 import com.example.adb.RemotePackageFilter
@@ -39,12 +43,14 @@ sealed interface ConnectionUiState {
         val label: String,
         val usbDevice: UsbAdbDevice? = null,
         val wifiTarget: String? = null,
+        val isSelfDevice: Boolean = false,
     ) : ConnectionUiState
 
     data class Unauthorized(
         val label: String,
         val usbDevice: UsbAdbDevice? = null,
         val wifiTarget: String? = null,
+        val isSelfDevice: Boolean = false,
         val awaitingApproval: Boolean,
         val detailMessage: String,
     ) : ConnectionUiState
@@ -53,6 +59,7 @@ sealed interface ConnectionUiState {
         val session: AdbSessionInfo,
         val usbDevice: UsbAdbDevice? = null,
         val wifiEndpoint: String? = null,
+        val isSelfDevice: Boolean = false,
     ) : ConnectionUiState {
         val isWireless: Boolean get() = wifiEndpoint != null
     }
@@ -69,10 +76,27 @@ sealed interface ConnectionUiState {
     ) : ConnectionUiState
 }
 
+data class SelfPairingUiState(
+    val isDeveloperOptionsEnabled: Boolean = false,
+    val isListeningForPairing: Boolean = false,
+    val detectedLocalPairingService: com.example.usb.DiscoveredWirelessService? = null,
+    val detectedLocalConnectService: com.example.usb.DiscoveredWirelessService? = null,
+    val manualPort: String = "",
+    val manualCode: String = "",
+    val isPairing: Boolean = false,
+    val statusMessage: String? = null,
+    val isError: Boolean = false,
+)
+
 data class WirelessAdbUiState(
     val hostIp: String = "",
     val port: String = "5555",
+    val pairingHostIp: String = "",
+    val pairingPort: String = "",
+    val pairingCode: String = "",
     val isEnablingTcpIp: Boolean = false,
+    val isPairing: Boolean = false,
+    val discoveredDevices: List<com.example.usb.DiscoveredWirelessService> = emptyList(),
     val statusHint: String? = null,
     val isErrorHint: Boolean = false,
 )
@@ -104,6 +128,36 @@ data class LocalAppsUiState(
     val isLoading: Boolean = false,
     val showSystemApps: Boolean = false,
     val searchQuery: String = "",
+)
+
+enum class DebloatFilter {
+    RECOMMENDED,
+    ALL_SYSTEM,
+    RESTORE,
+}
+
+data class DebloaterUiState(
+    val packages: List<DebloatPackageEntry> = emptyList(),
+    val filter: DebloatFilter = DebloatFilter.RECOMMENDED,
+    val searchQuery: String = "",
+    val selectedPackages: Set<String> = emptySet(),
+    val isLoading: Boolean = false,
+    val isRunningAction: Boolean = false,
+    val statusMessage: String? = null,
+    val isError: Boolean = false,
+)
+
+data class AdCleanerUiState(
+    val detectedForeground: ForegroundAppInfo? = null,
+    val isDetectingForeground: Boolean = false,
+    val overlaySuspects: List<OverlaySuspect> = emptyList(),
+    val hasScannedOverlays: Boolean = false,
+    val isScanningOverlays: Boolean = false,
+    val privateDnsStatus: PrivateDnsStatus? = null,
+    val isUpdatingDns: Boolean = false,
+    val busyPackage: String? = null,
+    val statusMessage: String? = null,
+    val isError: Boolean = false,
 )
 
 data class RemoteAppsUiState(
@@ -142,12 +196,15 @@ data class DroidBridgeUiState(
     val activeTab: DroidBridgeTab = DroidBridgeTab.BRIDGE,
     val connectionState: ConnectionUiState = ConnectionUiState.NoDevice(),
     val rsaKeyFingerprint: String = "",
+    val selfPairing: SelfPairingUiState = SelfPairingUiState(),
     val wirelessState: WirelessAdbUiState = WirelessAdbUiState(),
     val sideloadQueue: List<SideloadQueueItem> = emptyList(),
     val isBatchInstalling: Boolean = false,
     val apkSelectionError: String? = null,
     val localApps: LocalAppsUiState = LocalAppsUiState(),
     val remoteApps: RemoteAppsUiState = RemoteAppsUiState(),
+    val debloater: DebloaterUiState = DebloaterUiState(),
+    val adCleaner: AdCleanerUiState = AdCleanerUiState(),
     val shell: ShellUiState = ShellUiState(),
     val logs: List<DebugLogEntry> = emptyList(),
 )

@@ -80,10 +80,15 @@ class AdbClient(
         authWaitTimeoutMs: Long = 60_000L,
         onAwaitingAuthorization: () -> Unit = {},
     ): AdbSessionInfo = sessionMutex.withLock {
+        val advertisedVersion = if (transport.supportsTlsUpgrade()) {
+            AdbProtocol.VERSION_SKIP_CHECKSUM
+        } else {
+            AdbProtocol.VERSION_1_0_0
+        }
         val cnxnPayload = AdbProtocol.HOST_BANNER.toByteArray(Charsets.UTF_8)
         val cnxnMsg = AdbMessage(
             command = AdbProtocol.A_CNXN,
-            arg0 = AdbProtocol.VERSION_1_0_0,
+            arg0 = advertisedVersion,
             arg1 = AdbProtocol.MAX_DATA_ADVERTISED,
             payload = cnxnPayload,
         )
@@ -91,7 +96,7 @@ class AdbClient(
         logger.log(
             AdbLogLevel.TX,
             TAG_ADB,
-            "CNXN (${transport.description}) version=0x${AdbProtocol.VERSION_1_0_0.toString(16)} maxdata=${AdbProtocol.MAX_DATA_ADVERTISED}",
+            "CNXN (${transport.description}) version=0x${advertisedVersion.toString(16)} maxdata=${AdbProtocol.MAX_DATA_ADVERTISED}",
         )
         transport.writeMessage(cnxnMsg)
 
@@ -207,6 +212,34 @@ class AdbClient(
                             "Debugging authorization was declined on Phone B.",
                         )
                     }
+                }
+
+                AdbProtocol.A_STLS -> {
+                    if (!transport.supportsTlsUpgrade()) {
+                        throw AdbIoException("Device requested STLS on a transport without TLS support")
+                    }
+                    logger.log(
+                        AdbLogLevel.TX,
+                        TAG_ADB,
+                        "STLS version=0x${AdbProtocol.A_STLS_VERSION.toString(16)} -> upgrading to TLS 1.3",
+                    )
+                    transport.writeMessage(
+                        AdbMessage(
+                            command = AdbProtocol.A_STLS,
+                            arg0 = AdbProtocol.A_STLS_VERSION,
+                            arg1 = 0,
+                        ),
+                    )
+                    val sslContext = AdbCertificateBuilder.createTls13SslContext(
+                        keyManager.getOrCreateKeyPair(),
+                        preferConscrypt = true,
+                    )
+                    transport.upgradeToTls(sslContext)
+                    logger.log(
+                        AdbLogLevel.INFO,
+                        TAG_ADB,
+                        "TLS 1.3 channel ready — awaiting encrypted CNXN from Phone B",
+                    )
                 }
 
                 AdbProtocol.A_CLSE -> {

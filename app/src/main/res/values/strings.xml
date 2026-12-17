@@ -63,15 +63,102 @@
     <string name="unplugged_title">Connection Lost</string>
     <string name="unplugged_body">Connection to Phone B ended. Reconnect the USB OTG cable or connect over Wi-Fi.</string>
 
-    <!-- Wireless Wi-Fi ADB -->
+    <!-- Wireless Wi-Fi ADB & Android 11+ QR Pairing -->
     <string name="section_wireless_adb">Wireless Wi-Fi ADB</string>
     <string name="wireless_usb_ready_body">Phone B is connected via USB. Switch it to TCP/IP mode so you can unplug the cable and stay connected over local Wi-Fi.</string>
-    <string name="wireless_manual_body">Connect to any device on the same Wi-Fi network with ADB TCP/IP enabled (default port 5555).</string>
+    <string name="wireless_manual_body">For Android 11+ devices, scan the Wireless Debugging QR code or pair with a 6-digit code. You can also connect directly by IP and port.</string>
     <string name="action_switch_to_wifi">Switch to Wi-Fi ADB</string>
+    <string name="action_scan_qr_pair">Scan QR Code</string>
+    <string name="action_pair_with_code">Pair with Code</string>
+    <string name="action_submit_pair">Pair &amp; Connect</string>
     <string name="action_connect_wifi">Connect Wi-Fi</string>
+    <string name="action_connect_discovered">Connect</string>
     <string name="label_wifi_ip">Phone B IP address</string>
     <string name="placeholder_wifi_ip">192.168.1.42</string>
     <string name="label_wifi_port">Port</string>
+    <string name="label_pairing_port">Pairing port</string>
+    <string name="label_pairing_code">6-digit code</string>
+    <string name="label_discovered_wireless">Discovered on Wi-Fi (Android 11+)</string>
+    <string name="cd_toggle_torch">Toggle flashlight</string>
+    <string name="qr_scanner_title">Scan Wireless Debugging QR Code</string>
+    <string name="qr_scanner_instructions">On Phone B open Developer Options → Wireless debugging → Pair device with QR code.</string>
+    <string name="qr_invalid_code_hint">Not an Android Wireless Debugging QR code. Open Pair device with QR code on Phone B.</string>
+    <string name="camera_permission_title">Camera permission needed</string>
+    <string name="camera_permission_body">DroidBridge needs camera access to scan Phone B\'s Wireless Debugging QR code.</string>
+    <string name="action_grant_camera">Allow Camera</string>
+
+    <!-- This Device (Self-Pairing Mode) -->
+    <string name="status_connected_self">This Phone</string>
+    <string name="label_this_phone">This Phone</string>
+    <string name="label_self_loopback">Local Wi-Fi</string>
+    <string name="section_self_pair">Clean This Phone</string>
+    <string name="badge_no_cable_needed">No 2nd phone needed</string>
+    <string name="self_pair_intro">Use Debloater and Pop-Up Ad Cleaner right on this phone over Android 11+ Wireless Debugging — no cable and no second phone required.</string>
+    <string name="self_pair_connected_banner">Connected to this phone! Open the Apps tab below to use Safe Debloater or Pop-Up Ad Cleaner.</string>
+    <string name="action_connect_this_phone">Connect to This Phone</string>
+    <string name="self_pair_detected_ready">Wireless Debugging detected on this phone (%1$s). Tap to connect if you already paired before.</string>
+    <string name="self_pair_step1_title">Turn on Developer Options</string>
+    <string name="self_pair_step1_done">Developer Options is enabled on this phone.</string>
+    <string name="self_pair_step1_todo">Go to Settings → About phone and tap Build number 7 times until it says you are a developer.</string>
+    <string name="action_open_about_phone">Open About Phone</string>
+    <string name="self_pair_step2_title">Start pairing &amp; open Wireless Debugging</string>
+    <string name="self_pair_step2_body">Tap the button below. DroidBridge will watch in the background and open Developer Options for you.</string>
+    <string name="self_pair_step3_title">Enter the 6-digit code in the notification</string>
+    <string name="self_pair_step3_body">Turn on Wireless debugging, tap \"Pair device with pairing code\", then swipe down your notification shade and type the 6-digit code into DroidBridge\'s notification (staying in Settings keeps the code active).</string>
+    <string name="action_start_self_pair">Start Pairing &amp; Open Settings</string>
+    <string name="action_open_dev_options">Open Developer Options</string>
+    <string name="action_stop_listening">Stop Waiting</string>
+    <string name="self_pair_listening_hint">Waiting for you to tap \"Pair device with pairing code\" in Wireless debugging…</string>
+    <string name="self_pair_service_found_hint">Pairing code screen detected on port %1$d! Pull down your notification shade to enter the 6-digit code.</string>
+    <string name="self_pair_split_screen_toggle">Using split-screen? Type code here instead</string>
+    <string name="self_pair_hide_steps">Hide setup steps</string>
+    <string name="self_pair_show_steps">First time? Show 3-step guide</string>
+    <string name="self_pair_android_version_note">Requires Android 11 or newer and an active Wi-Fi connection.</string>
+
+    <!-- Shizuku-Style Dedicated Pairing Guide Screen -->
+    <string name="action_shizuku_pairing">Pairing</string>
+    <string name="action_shizuku_start">Start</string>
+    <string name="action_step_by_step_guide">Step-by-step guide</string>
+    <string name="self_pair_card_subtitle">Start via Wireless Debugging (Android 11+) — no cable and no 2nd phone needed.</string>
+    <string name="self_pair_guide_title">Pair This Phone</string>
+    <string name="self_pair_status_need_notif_title">Allow notifications first</string>
+    <string name="self_pair_status_need_notif_body">DroidBridge uses a notification reply box so you can type the 6-digit code without leaving Android Settings (leaving Settings cancels the code).</string>
+    <string name="action_allow_notifications">Allow Notifications</string>
+    <string name="self_pair_status_searching_title">Searching for pairing service…</string>
+    <string name="self_pair_status_searching_body">Keep this running in the background. Open Developer Options below, turn on Wireless debugging, and tap \"Pair device with pairing code\".</string>
+    <string name="self_pair_status_found_title">Pairing service found (port %1$d)</string>
+    <string name="self_pair_status_found_body">Swipe down your notification shade, tap \"Enter Code\" on DroidBridge\'s notification, and type the 6-digit code.</string>
+    <string name="self_pair_status_pairing_title">Pairing with this phone…</string>
+    <string name="self_pair_status_connected_title">Paired &amp; Connected!</string>
+    <string name="self_pair_status_connected_body">This phone is ready. You can now remove bloatware or catch pop-up ads in the Apps tab.</string>
+    <string name="action_open_apps_cleaner">Open Debloater &amp; Ad Cleaner</string>
+    <string name="self_pair_step_label">Step %1$d</string>
+    <string name="self_pair_s1_title">Enable Developer Options</string>
+    <string name="self_pair_s1_done">Already enabled on this phone — you can skip straight to Step 2.</string>
+    <string name="self_pair_s1_body">Tap \"Open About Phone\" below, find Build number, and tap it 7 times until you see \"You are now a developer\".</string>
+    <string name="self_pair_s1_brand_tips">• Samsung: About phone → Software information → Build number\n• Xiaomi / Redmi / POCO: About phone → tap MIUI / OS version 7 times\n• Oppo / Realme / OnePlus: About device → Version → Build number</string>
+    <string name="self_pair_s2_title">Turn on Wireless Debugging</string>
+    <string name="self_pair_s2_body">Tap \"Developer Options\" below, scroll down to Wireless debugging, switch it ON, and tap Allow on your Wi-Fi network.</string>
+    <string name="self_pair_s3_title">Tap \"Pair device with pairing code\" &amp; reply in notification</string>
+    <string name="self_pair_s3_body">Inside Wireless debugging, tap \"Pair device with pairing code\". Do NOT close that screen — swipe down from the top of your screen, tap \"Enter Code\" in DroidBridge\'s notification, and send the 6 digits.</string>
+    <string name="self_pair_notif_preview_label">What to look for in your notification bar:</string>
+    <string name="self_pair_s4_title">Clean bloatware &amp; pop-up ads</string>
+    <string name="self_pair_s4_body">As soon as pairing succeeds, DroidBridge connects automatically. Tap the Apps tab at the bottom to use Safe Debloater or Pop-Up Ad Cleaner. Next time, just tap Start!</string>
+    <string name="self_pair_faq_title">Need help? Common fixes</string>
+    <string name="self_pair_faq_body">• Stuck on \"Searching\"? Make sure Wi-Fi is ON (not mobile data only), toggle Wireless debugging OFF and back ON, and stay on the 6-digit code popup.\n• Xiaomi / HyperOS: Set notification style to \"Android\" (Settings → Notifications) so the Enter Code reply box appears.\n• No reply button? Open DroidBridge in Split-Screen and type the port + 6-digit code below.</string>
+    <string name="action_restart_search">Restart Search</string>
+
+    <!-- Self-Pairing Inline Reply Notification -->
+    <string name="notif_channel_self_pair_name">This Phone Pairing</string>
+    <string name="notif_channel_self_pair_desc">Lets you enter the 6-digit Wireless Debugging pairing code directly from the notification bar.</string>
+    <string name="notif_self_pair_waiting_title">DroidBridge: Ready to pair this phone</string>
+    <string name="notif_self_pair_waiting_body">Turn on Wireless debugging and tap \"Pair device with pairing code\". This notification will update automatically.</string>
+    <string name="notif_self_pair_found_title">Pairing ready (port %1$d)</string>
+    <string name="notif_self_pair_found_body">Tap Enter Code below and type the 6-digit code shown on screen.</string>
+    <string name="notif_self_pair_enter_code_action">Enter Code</string>
+    <string name="notif_self_pair_input_hint">Type 6-digit pairing code</string>
+    <string name="notif_self_pair_success_title">Connected to this phone</string>
+    <string name="notif_self_pair_failed_title">Pairing did not finish</string>
 
     <!-- Sideload & Batch Queue -->
     <string name="subtab_apk_queue">APK Queue</string>
@@ -118,6 +205,57 @@
     <string name="dialog_uninstall_system_body">Disable and uninstall %1$s for user 0 on Phone B (pm uninstall --user 0)? System apps may affect device behavior.</string>
     <string name="dialog_clear_data_title">Clear app data?</string>
     <string name="dialog_clear_data_body">Erase all saved data, cache, and login state for %1$s on Phone B?</string>
+
+    <!-- Apps Subtabs: Debloater & Pop-Up Ad Cleaner -->
+    <string name="subtab_packages">Packages</string>
+    <string name="subtab_debloater">Debloater</string>
+    <string name="subtab_ad_cleaner">Ad Cleaner</string>
+
+    <string name="debloat_filter_recommended">Ads &amp; Bloat</string>
+    <string name="debloat_filter_all">All System</string>
+    <string name="debloat_filter_restore">Restore (%1$d)</string>
+    <string name="debloat_search_placeholder">Search package, name, or brand</string>
+    <string name="debloat_summary_banner">%1$d ad/bloat package(s) detected • %2$d restorable. All changes are reversible.</string>
+    <string name="debloat_badge_oem_ad">OEM Ad</string>
+    <string name="debloat_badge_safe">Safe Bloat</string>
+    <string name="debloat_badge_caution">Caution</string>
+    <string name="debloat_badge_protected">Protected</string>
+    <string name="debloat_status_disabled">Disabled</string>
+    <string name="debloat_status_removed">Removed (user 0)</string>
+    <string name="action_disable">Disable</string>
+    <string name="action_remove_user0">Remove</string>
+    <string name="action_restore">Restore</string>
+    <string name="action_batch_disable">Disable (%1$d)</string>
+    <string name="action_batch_remove">Remove (%1$d)</string>
+    <string name="action_clear_selection">Clear</string>
+    <string name="action_select_recommended">Select Safe</string>
+    <string name="debloat_empty_recommended">No known OEM adware or bloatware detected on Phone B.</string>
+    <string name="debloat_empty_restore">No disabled or removed system packages found.</string>
+    <string name="debloat_empty_generic">No matching system packages.</string>
+    <string name="dialog_debloat_batch_title">Confirm debloat action?</string>
+    <string name="dialog_debloat_disable_body">Disable %1$d selected package(s) on Phone B? You can restore them anytime from the Restore filter.</string>
+    <string name="dialog_debloat_remove_body">Uninstall %1$d selected package(s) for user 0 on Phone B? You can restore them anytime from the Restore filter.</string>
+    <string name="cd_protected_package">Protected core Android package</string>
+
+    <string name="section_catch_popup">Catch Active Pop-Up Ad</string>
+    <string name="catch_popup_body">When a pop-up ad appears on Phone B, tap below to identify the exact app currently showing on screen.</string>
+    <string name="action_detect_foreground">Detect App on Screen</string>
+    <string name="label_detected_app">Currently on Phone B screen</string>
+    <string name="action_block_overlay">Block Overlays</string>
+    <string name="section_overlay_scanner">Display Over Other Apps</string>
+    <string name="overlay_scanner_body">Pop-up adware abuses the overlay permission. Audit third-party apps on Phone B and revoke suspicious access.</string>
+    <string name="action_scan_overlays">Scan Overlay Apps</string>
+    <string name="overlay_empty">No third-party apps currently have overlay permission allowed.</string>
+    <string name="overlay_not_scanned">Tap Scan Overlay Apps to audit Phone B.</string>
+    <string name="section_private_dns">Private DNS Ad Filter (Android 9+)</string>
+    <string name="private_dns_body">Blocks ad networks across browsers and most apps using Android\'s built-in Private DNS with no VPN. Does not block YouTube video ads.</string>
+    <string name="label_current_dns">Current DNS: %1$s</string>
+    <string name="dns_preset_adguard">AdGuard DNS</string>
+    <string name="dns_preset_adguard_desc">dns.adguard-dns.com • blocks ad &amp; tracker domains</string>
+    <string name="dns_preset_mullvad">Mullvad Adblock</string>
+    <string name="dns_preset_mullvad_desc">adblock.dns.mullvad.net • privacy-focused ad filter</string>
+    <string name="dns_preset_auto">Automatic (Default)</string>
+    <string name="dns_preset_auto_desc">Restores your network\'s standard DNS</string>
 
     <!-- Interactive ADB Shell -->
     <string name="section_adb_shell">ADB Shell</string>

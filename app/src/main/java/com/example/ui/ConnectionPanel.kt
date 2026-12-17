@@ -392,6 +392,9 @@ private fun BridgeDiagramRow(connectionState: ConnectionUiState) {
     val isWireless = (connectionState as? ConnectionUiState.Connected)?.isWireless == true ||
         (connectionState as? ConnectionUiState.Connecting)?.wifiTarget != null ||
         (connectionState as? ConnectionUiState.Unauthorized)?.wifiTarget != null
+    val isSelfDevice = (connectionState as? ConnectionUiState.Connected)?.isSelfDevice == true ||
+        (connectionState as? ConnectionUiState.Connecting)?.isSelfDevice == true ||
+        (connectionState as? ConnectionUiState.Unauthorized)?.isSelfDevice == true
 
     val targetLineColor = when (connectionState) {
         is ConnectionUiState.Connected -> statusColors.success
@@ -409,12 +412,13 @@ private fun BridgeDiagramRow(connectionState: ConnectionUiState) {
         label = "bridge_link_color",
     )
 
-    val targetDeviceLabel = when (connectionState) {
-        is ConnectionUiState.Connected -> connectionState.session.banner.displayTitle
-        is ConnectionUiState.Unauthorized -> connectionState.label
-        is ConnectionUiState.Connecting -> connectionState.label
-        is ConnectionUiState.ReadyToConnect -> connectionState.usbDevice.displayName
-        is ConnectionUiState.PermissionRequired -> connectionState.usbDevice.displayName
+    val targetDeviceLabel = when {
+        isSelfDevice -> stringResource(R.string.label_this_phone)
+        connectionState is ConnectionUiState.Connected -> connectionState.session.banner.displayTitle
+        connectionState is ConnectionUiState.Unauthorized -> connectionState.label
+        connectionState is ConnectionUiState.Connecting -> connectionState.label
+        connectionState is ConnectionUiState.ReadyToConnect -> connectionState.usbDevice.displayName
+        connectionState is ConnectionUiState.PermissionRequired -> connectionState.usbDevice.displayName
         else -> stringResource(R.string.label_phone_b)
     }
 
@@ -465,7 +469,13 @@ private fun BridgeDiagramRow(connectionState: ConnectionUiState) {
                     )
                 }
                 Text(
-                    text = stringResource(if (isWireless) R.string.label_wifi_tcp else R.string.label_otg_cable),
+                    text = stringResource(
+                        when {
+                            isSelfDevice -> R.string.label_self_loopback
+                            isWireless -> R.string.label_wifi_tcp
+                            else -> R.string.label_otg_cable
+                        },
+                    ),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -606,7 +616,11 @@ fun ConnectionStatusChip(
             statusColors.warningContainer,
         )
         is ConnectionUiState.Connected -> Triple(
-            if (connectionState.isWireless) R.string.status_connected_wifi else R.string.status_connected,
+            when {
+                connectionState.isSelfDevice -> R.string.status_connected_self
+                connectionState.isWireless -> R.string.status_connected_wifi
+                else -> R.string.status_connected
+            },
             statusColors.success,
             statusColors.successContainer,
         )

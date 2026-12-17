@@ -16,8 +16,11 @@ import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.AdCleanerActions
+import com.example.ui.DebloaterActions
 import com.example.ui.DroidBridgeScreen
 import com.example.ui.DroidBridgeViewModel
+import com.example.ui.SelfPairingActions
 import com.example.ui.theme.DroidBridgeTheme
 import com.example.usb.UsbAdbScanner
 
@@ -77,6 +80,13 @@ class MainActivity : ComponentActivity() {
                     onDisconnect = { viewModel.disconnect() },
                     onWirelessIpChange = { viewModel.updateWirelessHostIp(it) },
                     onWirelessPortChange = { viewModel.updateWirelessPort(it) },
+                    onPairingIpChange = { viewModel.updatePairingHostIp(it) },
+                    onPairingPortChange = { viewModel.updatePairingPort(it) },
+                    onPairingCodeChange = { viewModel.updatePairingCode(it) },
+                    onQrCodeScanned = { viewModel.onQrCodeScanned(it) },
+                    onSubmitManualPairing = { viewModel.submitManualPairing() },
+                    onConnectDiscoveredWireless = { viewModel.connectToDiscoveredWireless(it) },
+                    onRefreshWirelessDiscovery = { viewModel.refreshWirelessDiscovery() },
                     onSwitchUsbToWifi = { viewModel.switchUsbToWirelessAdb() },
                     onConnectWifi = { target ->
                         if (target != null && target.contains(':')) {
@@ -115,6 +125,41 @@ class MainActivity : ComponentActivity() {
                     onUninstallRemoteApp = { pkg, userZero ->
                         viewModel.uninstallRemotePackage(pkg, userZero)
                     },
+                    selfPairingActions = SelfPairingActions(
+                        onStartListeningOnly = {
+                            viewModel.startSelfPairingListening(openSettings = false)
+                        },
+                        onStartListeningAndOpenSettings = {
+                            viewModel.startSelfPairingListening(openSettings = true)
+                        },
+                        onStopListening = { viewModel.stopSelfPairingListening() },
+                        onOpenAboutPhone = { viewModel.openAboutPhoneSettings() },
+                        onOpenDevOptions = { viewModel.openDeveloperOptions() },
+                        onConnectThisPhone = { viewModel.connectToThisDevice() },
+                        onPortChange = { viewModel.updateSelfPairingPort(it) },
+                        onCodeChange = { viewModel.updateSelfPairingCode(it) },
+                        onSubmitManualSelfPair = { viewModel.submitSelfPairing() },
+                    ),
+                    debloaterActions = DebloaterActions(
+                        onFilterChange = { viewModel.setDebloatFilter(it) },
+                        onSearchChange = { viewModel.updateDebloatSearch(it) },
+                        onRefresh = { viewModel.refreshDebloatPackages() },
+                        onToggleSelect = { viewModel.toggleDebloatSelection(it) },
+                        onSelectRecommended = { viewModel.selectRecommendedBloat() },
+                        onClearSelection = { viewModel.clearDebloatSelection() },
+                        onDisableSelected = { viewModel.disableDebloatPackages(it) },
+                        onRemoveSelected = { viewModel.removeDebloatPackages(it) },
+                        onRestorePackage = { viewModel.restoreDebloatPackage(it) },
+                    ),
+                    adCleanerActions = AdCleanerActions(
+                        onLoadDnsStatus = { viewModel.loadPrivateDnsStatus() },
+                        onDetectForeground = { viewModel.detectForegroundPopupApp() },
+                        onScanOverlays = { viewModel.scanOverlaySuspects() },
+                        onRevokeOverlay = { viewModel.revokeOverlayForPackage(it) },
+                        onForceStop = { viewModel.forceStopCleanerPackage(it) },
+                        onUninstallApp = { viewModel.uninstallAdwarePackage(it) },
+                        onApplyDnsPreset = { viewModel.applyPrivateDnsPreset(it) },
+                    ),
                     onShellInputChange = { viewModel.updateShellInput(it) },
                     onRunShellCommand = { viewModel.runShellCommand(it) },
                     onClearShellHistory = { viewModel.clearShellHistory() },
@@ -124,6 +169,11 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshSelfPairingEnvironment()
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -8,24 +8,64 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
 
 /**
- * Pure-Kotlin TCP/IP transport for Wireless ADB (`adb tcpip 5555` or Android Wireless Debugging).
- * Uses the exact same [AdbMessage] framing and RSA authentication as [com.example.usb.UsbAdbTransport].
+ * Pure-Kotlin TCP/IP transport for Wireless ADB supporting both:
+ * - Legacy plain TCP (`adb tcpip 5555`)
+ * - Android 11+ Wireless Debugging (`_adb-tls-connect._tcp.`) with live `STLS` -> TLS 1.3 upgrade
  */
 class TcpAdbTransport private constructor(
     private val host: String,
     private val port: Int,
-    private val socket: Socket,
+    initialSocket: Socket,
 ) : AdbTransport {
 
     private val closed = AtomicBoolean(false)
     private val writeLock = Any()
     private val readLock = Any()
-    private val input = BufferedInputStream(socket.getInputStream(), 32 * 1024)
-    private val output = BufferedOutputStream(socket.getOutputStream(), 32 * 1024)
+
+    @Volatile
+    private var activeSocket: Socket = initialSocket
+
+    @Volatile
+    private var input = BufferedInputStream(initialSocket.getInputStream(), 32 * 1024)
+
+    @Volatile
+    private var output = BufferedOutputStream(initialSocket.getOutputStream(), 32 * 1024)
 
     override val description: String = "TCP $host:$port"
+
+    override fun supportsTlsUpgrade(): Boolean = true
+
+    override fun upgradeToTls(sslContext: SSLContext) {
+        synchronized(writeLock) {
+            synchronized(readLock) {
+                ensureOpen()
+                val sslSocket = (sslContext.socketFactory.createSocket(
+                    activeSocket,
+                    host,
+                    port,
+                    true,
+                ) as SSLSocket).apply {
+                    useClientMode = true
+                    enabledProtocols = arrayOf("TLSv1.3")
+                    soTimeout = 10_000
+                }
+                try {
+                    sslSocket.startHandshake()
+                } catch (e: IOException) {
+                    throw AdbUnauthorizedException(
+                        "Phone B rejected TLS authentication — pair via QR code or pairing code first (${e.message})",
+                    )
+                }
+                activeSocket = sslSocket
+                input = BufferedInputStream(sslSocket.inputStream, 32 * 1024)
+                output = BufferedOutputStream(sslSocket.outputStream, 32 * 1024)
+            }
+        }
+    }
 
     override fun writeMessage(message: AdbMessage, timeoutMs: Int) {
         synchronized(writeLock) {
@@ -47,7 +87,7 @@ class TcpAdbTransport private constructor(
     override fun readMessage(timeoutMs: Int, validateChecksum: Boolean): AdbMessage {
         synchronized(readLock) {
             ensureOpen()
-            socket.soTimeout = timeoutMs.coerceAtLeast(250)
+            activeSocket.soTimeout = timeoutMs.coerceAtLeast(250)
             val headerBytes = readExactBytes(AdbProtocol.HEADER_LENGTH)
             val header = AdbHeader.parse(headerBytes)
 
@@ -61,7 +101,7 @@ class TcpAdbTransport private constructor(
             }
 
             val payload = if (header.dataLength > 0) {
-                socket.soTimeout = maxOf(timeoutMs, 5_000)
+                activeSocket.soTimeout = maxOf(timeoutMs, 5_000)
                 readExactBytes(header.dataLength)
             } else {
                 ByteArray(0)
@@ -107,14 +147,14 @@ class TcpAdbTransport private constructor(
     }
 
     private fun ensureOpen() {
-        if (closed.get() || socket.isClosed) {
+        if (closed.get() || activeSocket.isClosed) {
             throw AdbDisconnectedException("Wi-Fi ADB connection closed")
         }
     }
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {
-            runCatching { socket.close() }
+            runCatching { activeSocket.close() }
         }
     }
 

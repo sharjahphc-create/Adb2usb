@@ -57,6 +57,7 @@ import com.example.R
 import com.example.adb.AdbLogLevel
 import com.example.adb.RemotePackageFilter
 import com.example.ui.theme.DroidBridgeTheme
+import com.example.usb.DiscoveredWirelessService
 import com.example.usb.LocalInstalledApp
 import com.example.usb.UsbAdbDevice
 import kotlinx.coroutines.launch
@@ -87,6 +88,13 @@ fun DroidBridgeScreen(
     onDisconnect: () -> Unit,
     onWirelessIpChange: (String) -> Unit,
     onWirelessPortChange: (String) -> Unit,
+    onPairingIpChange: (String) -> Unit,
+    onPairingPortChange: (String) -> Unit,
+    onPairingCodeChange: (String) -> Unit,
+    onQrCodeScanned: (String) -> Unit,
+    onSubmitManualPairing: () -> Unit,
+    onConnectDiscoveredWireless: (DiscoveredWirelessService) -> Unit,
+    onRefreshWirelessDiscovery: () -> Unit,
     onSwitchUsbToWifi: () -> Unit,
     onConnectWifi: (String?) -> Unit,
     onPickApks: () -> Unit,
@@ -106,6 +114,9 @@ fun DroidBridgeScreen(
     onForceStopRemoteApp: (String) -> Unit,
     onClearRemoteAppData: (String) -> Unit,
     onUninstallRemoteApp: (String, Boolean) -> Unit,
+    selfPairingActions: SelfPairingActions = SelfPairingActions(),
+    debloaterActions: DebloaterActions = DebloaterActions(),
+    adCleanerActions: AdCleanerActions = AdCleanerActions(),
     onShellInputChange: (String) -> Unit,
     onRunShellCommand: (String?) -> Unit,
     onClearShellHistory: () -> Unit,
@@ -118,6 +129,8 @@ fun DroidBridgeScreen(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     var logExpanded by rememberSaveable { mutableStateOf(false) }
+    var showQrScanner by rememberSaveable { mutableStateOf(false) }
+    var showSelfPairGuide by rememberSaveable { mutableStateOf(false) }
 
     val logCopiedMsg = stringResource(R.string.log_copied_toast)
     val resultCopiedMsg = stringResource(R.string.result_copied_toast)
@@ -257,8 +270,18 @@ fun DroidBridgeScreen(
                                 onScanUsb = onScanUsb,
                                 onWirelessIpChange = onWirelessIpChange,
                                 onWirelessPortChange = onWirelessPortChange,
+                                onPairingIpChange = onPairingIpChange,
+                                onPairingPortChange = onPairingPortChange,
+                                onPairingCodeChange = onPairingCodeChange,
+                                onOpenQrScanner = { showQrScanner = true },
+                                onSubmitManualPairing = onSubmitManualPairing,
+                                onConnectDiscoveredWireless = onConnectDiscoveredWireless,
+                                onRefreshWirelessDiscovery = onRefreshWirelessDiscovery,
                                 onSwitchUsbToWifi = onSwitchUsbToWifi,
                                 onConnectWifi = { onConnectWifi(null) },
+                                onOpenSelfPairGuide = { showSelfPairGuide = true },
+                                onStartSelfConnect = selfPairingActions.onConnectThisPhone,
+                                onOpenAppsTab = { onSelectTab(DroidBridgeTab.APPS) },
                                 onCopyLogs = copyLogsAction,
                                 onClearLogs = onClearLogs,
                             )
@@ -292,6 +315,8 @@ fun DroidBridgeScreen(
                             RemoteAppsTabContent(
                                 isConnected = isConnected,
                                 remoteApps = uiState.remoteApps,
+                                debloater = uiState.debloater,
+                                adCleaner = uiState.adCleaner,
                                 onFilterChange = onRemoteFilterChange,
                                 onSearchChange = onRemoteSearchChange,
                                 onRefresh = onRefreshRemotePackages,
@@ -299,6 +324,8 @@ fun DroidBridgeScreen(
                                 onForceStop = onForceStopRemoteApp,
                                 onClearData = onClearRemoteAppData,
                                 onUninstall = onUninstallRemoteApp,
+                                debloaterActions = debloaterActions,
+                                adCleanerActions = adCleanerActions,
                                 modifier = Modifier
                                     .widthIn(max = 720.dp)
                                     .align(Alignment.TopCenter),
@@ -322,6 +349,26 @@ fun DroidBridgeScreen(
                 }
             }
         }
+    }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            onQrScanned = { raw ->
+                showQrScanner = false
+                onQrCodeScanned(raw)
+            },
+            onDismiss = { showQrScanner = false },
+        )
+    }
+
+    if (showSelfPairGuide) {
+        SelfPairingGuideDialog(
+            connectionState = uiState.connectionState,
+            selfPairing = uiState.selfPairing,
+            actions = selfPairingActions,
+            onOpenAppsTab = { onSelectTab(DroidBridgeTab.APPS) },
+            onDismiss = { showSelfPairGuide = false },
+        )
     }
 }
 
@@ -353,8 +400,18 @@ private fun BridgeTabContent(
     onScanUsb: () -> Unit,
     onWirelessIpChange: (String) -> Unit,
     onWirelessPortChange: (String) -> Unit,
+    onPairingIpChange: (String) -> Unit,
+    onPairingPortChange: (String) -> Unit,
+    onPairingCodeChange: (String) -> Unit,
+    onOpenQrScanner: () -> Unit,
+    onSubmitManualPairing: () -> Unit,
+    onConnectDiscoveredWireless: (DiscoveredWirelessService) -> Unit,
+    onRefreshWirelessDiscovery: () -> Unit,
     onSwitchUsbToWifi: () -> Unit,
     onConnectWifi: () -> Unit,
+    onOpenSelfPairGuide: () -> Unit,
+    onStartSelfConnect: () -> Unit,
+    onOpenAppsTab: () -> Unit,
     onCopyLogs: () -> Unit,
     onClearLogs: () -> Unit,
 ) {
@@ -381,13 +438,27 @@ private fun BridgeTabContent(
                     onDisconnect = onDisconnect,
                     onScanUsb = onScanUsb,
                 )
+                SelfPairingPanel(
+                    connectionState = uiState.connectionState,
+                    selfPairing = uiState.selfPairing,
+                    onOpenPairingGuide = onOpenSelfPairGuide,
+                    onStartSelfConnect = onStartSelfConnect,
+                    onOpenAppsTab = onOpenAppsTab,
+                )
                 WirelessAdbPanel(
                     connectionState = uiState.connectionState,
                     wirelessState = uiState.wirelessState,
                     onIpChange = onWirelessIpChange,
                     onPortChange = onWirelessPortChange,
+                    onPairingIpChange = onPairingIpChange,
+                    onPairingPortChange = onPairingPortChange,
+                    onPairingCodeChange = onPairingCodeChange,
+                    onOpenQrScanner = onOpenQrScanner,
+                    onSubmitManualPairing = onSubmitManualPairing,
                     onSwitchUsbToWifi = onSwitchUsbToWifi,
                     onConnectWifi = onConnectWifi,
+                    onConnectDiscovered = onConnectDiscoveredWireless,
+                    onRefreshDiscovery = onRefreshWirelessDiscovery,
                 )
             }
             DebugLogPanel(
@@ -423,13 +494,27 @@ private fun BridgeTabContent(
                     onDisconnect = onDisconnect,
                     onScanUsb = onScanUsb,
                 )
+                SelfPairingPanel(
+                    connectionState = uiState.connectionState,
+                    selfPairing = uiState.selfPairing,
+                    onOpenPairingGuide = onOpenSelfPairGuide,
+                    onStartSelfConnect = onStartSelfConnect,
+                    onOpenAppsTab = onOpenAppsTab,
+                )
                 WirelessAdbPanel(
                     connectionState = uiState.connectionState,
                     wirelessState = uiState.wirelessState,
                     onIpChange = onWirelessIpChange,
                     onPortChange = onWirelessPortChange,
+                    onPairingIpChange = onPairingIpChange,
+                    onPairingPortChange = onPairingPortChange,
+                    onPairingCodeChange = onPairingCodeChange,
+                    onOpenQrScanner = onOpenQrScanner,
+                    onSubmitManualPairing = onSubmitManualPairing,
                     onSwitchUsbToWifi = onSwitchUsbToWifi,
                     onConnectWifi = onConnectWifi,
+                    onConnectDiscovered = onConnectDiscoveredWireless,
+                    onRefreshDiscovery = onRefreshWirelessDiscovery,
                 )
                 DebugLogPanel(
                     logs = uiState.logs,
@@ -466,6 +551,13 @@ private fun DroidBridgeScreenPreview() {
             onDisconnect = {},
             onWirelessIpChange = {},
             onWirelessPortChange = {},
+            onPairingIpChange = {},
+            onPairingPortChange = {},
+            onPairingCodeChange = {},
+            onQrCodeScanned = {},
+            onSubmitManualPairing = {},
+            onConnectDiscoveredWireless = {},
+            onRefreshWirelessDiscovery = {},
             onSwitchUsbToWifi = {},
             onConnectWifi = {},
             onPickApks = {},
