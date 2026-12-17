@@ -100,6 +100,8 @@ fun RemoteAppsTabContent(
     onUninstall: (String, Boolean) -> Unit,
     debloaterActions: DebloaterActions,
     adCleanerActions: AdCleanerActions,
+    onSetupThisPhone: () -> Unit = {},
+    onConnectOtherPhone: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val statusColors = LocalStatusColors.current
@@ -109,37 +111,18 @@ fun RemoteAppsTabContent(
 
     if (!isConnected) {
         Box(
-            modifier = modifier.fillMaxSize(),
+            modifier = modifier
+                .fillMaxSize()
+                .padding(top = 4.dp),
             contentAlignment = Alignment.TopCenter,
         ) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Apps,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(28.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.remote_apps_disconnected_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = stringResource(R.string.remote_apps_disconnected_body),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            DisconnectedEmptyState(
+                icon = Icons.Rounded.Apps,
+                title = stringResource(R.string.remote_apps_disconnected_title),
+                subtitle = stringResource(R.string.empty_apps_subtitle),
+                onSetupThisPhone = onSetupThisPhone,
+                onConnectOtherPhone = onConnectOtherPhone,
+            )
         }
         return
     }

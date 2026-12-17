@@ -65,10 +65,30 @@ fun ShellTabContent(
     onRunCommand: (String?) -> Unit,
     onCopyHistory: () -> Unit,
     onClearHistory: () -> Unit,
+    onSetupThisPhone: () -> Unit = {},
+    onConnectOtherPhone: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val statusColors = LocalStatusColors.current
     val listState = rememberLazyListState()
+
+    if (!isConnected && shellState.entries.isEmpty()) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .padding(top = 4.dp),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            DisconnectedEmptyState(
+                icon = Icons.Rounded.Terminal,
+                title = stringResource(R.string.empty_shell_title),
+                subtitle = stringResource(R.string.empty_shell_subtitle),
+                onSetupThisPhone = onSetupThisPhone,
+                onConnectOtherPhone = onConnectOtherPhone,
+            )
+        }
+        return
+    }
 
     LaunchedEffect(shellState.entries.size) {
         if (shellState.entries.isNotEmpty()) {
@@ -82,6 +102,14 @@ fun ShellTabContent(
             .imePadding(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (!isConnected) {
+            DisconnectedActionBanner(
+                title = stringResource(R.string.empty_shell_title),
+                subtitle = stringResource(R.string.shell_disconnected_hint),
+                onConnectClick = onConnectOtherPhone,
+            )
+        }
+
         // Quick command presets
         LazyRow(
             modifier = Modifier.fillMaxWidth(),

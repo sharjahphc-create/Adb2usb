@@ -1,6 +1,5 @@
 package com.example.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -18,6 +17,8 @@ data class StatusColors(
     val warningContainer: Color,
     val error: Color,
     val errorContainer: Color,
+    val info: Color,
+    val infoContainer: Color,
     val consoleBackground: Color,
     val consoleHeader: Color,
     val consoleBorder: Color,
@@ -25,6 +26,7 @@ data class StatusColors(
     val consoleTimestamp: Color,
     val consoleTx: Color,
     val consoleRx: Color,
+    val consoleInfo: Color,
     val consoleWarn: Color,
     val consoleError: Color,
 )
@@ -36,6 +38,8 @@ private val LightStatusColors = StatusColors(
     warningContainer = WarningContainerLight,
     error = ErrorLight,
     errorContainer = ErrorContainerLight,
+    info = InfoLight,
+    infoContainer = InfoContainerLight,
     consoleBackground = ConsoleBackground,
     consoleHeader = ConsoleHeaderBackground,
     consoleBorder = ConsoleBorder,
@@ -43,6 +47,7 @@ private val LightStatusColors = StatusColors(
     consoleTimestamp = ConsoleTimestamp,
     consoleTx = ConsoleTx,
     consoleRx = ConsoleRx,
+    consoleInfo = ConsoleInfo,
     consoleWarn = ConsoleWarn,
     consoleError = ConsoleError,
 )
@@ -54,6 +59,8 @@ private val DarkStatusColors = StatusColors(
     warningContainer = WarningContainerDark,
     error = ErrorDark,
     errorContainer = ErrorContainerDark,
+    info = InfoDark,
+    infoContainer = InfoContainerDark,
     consoleBackground = ConsoleBackground,
     consoleHeader = ConsoleHeaderBackground,
     consoleBorder = ConsoleBorder,
@@ -61,11 +68,12 @@ private val DarkStatusColors = StatusColors(
     consoleTimestamp = ConsoleTimestamp,
     consoleTx = ConsoleTx,
     consoleRx = ConsoleRx,
+    consoleInfo = ConsoleInfo,
     consoleWarn = ConsoleWarn,
     consoleError = ConsoleError,
 )
 
-val LocalStatusColors = staticCompositionLocalOf { LightStatusColors }
+val LocalStatusColors = staticCompositionLocalOf { DarkStatusColors }
 
 private val LightColorScheme = lightColorScheme(
     primary = TealPrimaryLight,
@@ -76,6 +84,9 @@ private val LightColorScheme = lightColorScheme(
     onSecondary = SlateOnSecondaryLight,
     secondaryContainer = SlateContainerLight,
     onSecondaryContainer = SlateOnContainerLight,
+    tertiary = InfoLight,
+    onTertiary = TealOnPrimaryLight,
+    tertiaryContainer = InfoContainerLight,
     background = SurfaceLight,
     onBackground = OnSurfaceLight,
     surface = SurfaceLight,
@@ -100,6 +111,10 @@ private val DarkColorScheme = darkColorScheme(
     onSecondary = SlateOnSecondaryDark,
     secondaryContainer = SlateContainerDark,
     onSecondaryContainer = SlateOnContainerDark,
+    tertiary = InfoDark,
+    onTertiary = OnInfoDark,
+    tertiaryContainer = InfoContainerDark,
+    onTertiaryContainer = OnSurfaceDark,
     background = SurfaceDark,
     onBackground = OnSurfaceDark,
     surface = SurfaceDark,
@@ -109,15 +124,18 @@ private val DarkColorScheme = darkColorScheme(
     surfaceContainerLowest = SurfaceContainerLowestDark,
     surfaceContainerLow = SurfaceContainerLowDark,
     surfaceContainer = SurfaceContainerDark,
+    surfaceContainerHigh = SurfaceContainerHighDark,
     outline = OutlineDark,
     outlineVariant = OutlineVariantDark,
     error = ErrorDark,
+    onError = OnErrorDark,
     errorContainer = ErrorContainerDark,
+    onErrorContainer = OnErrorContainerDark,
 )
 
 @Composable
 fun DroidBridgeTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme

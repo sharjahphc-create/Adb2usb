@@ -83,6 +83,7 @@ fun SideloadTabContent(
     onToggleLocalSystemApps: (Boolean) -> Unit,
     onRefreshLocalApps: () -> Unit,
     onEnqueueLocalApp: (LocalInstalledApp, Boolean) -> Unit,
+    onConnectClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var subTab by rememberSaveable { mutableIntStateOf(0) } // 0 = APK Queue, 1 = Clone Phone A Apps
@@ -91,6 +92,14 @@ fun SideloadTabContent(
         modifier = modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (!isConnected) {
+            DisconnectedActionBanner(
+                title = stringResource(R.string.sideload_disconnected_banner_title),
+                subtitle = stringResource(R.string.sideload_disconnected_banner_body),
+                onConnectClick = onConnectClick,
+            )
+        }
+
         SingleChoiceSegmentedButtonRow(
             modifier = Modifier
                 .fillMaxWidth()

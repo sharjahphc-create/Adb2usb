@@ -535,7 +535,7 @@ private fun BridgeNode(
 }
 
 @Composable
-private fun DeviceTelemetryStrip(
+internal fun DeviceTelemetryStrip(
     usbDevice: UsbAdbDevice?,
     wifiEndpoint: String?,
     connectedBannerModel: String?,
@@ -713,7 +713,145 @@ private fun StatusCallout(
     }
 }
 
-private fun ConnectionUiState.usbDeviceOrNull(): UsbAdbDevice? = when (this) {
+/**
+ * Compact, borderless tonal USB OTG card shown inside the "Another Phone" Bridge mode.
+ * Avoids repeating the hero status or RSA fingerprint already displayed in [BridgeHeroHeader].
+ */
+@Composable
+fun UsbOtgPanel(
+    connectionState: ConnectionUiState,
+    onRequestPermission: (UsbAdbDevice) -> Unit,
+    onConnectUsb: (UsbAdbDevice) -> Unit,
+    onScanUsb: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val statusColors = LocalStatusColors.current
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Usb,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = stringResource(R.string.section_usb_otg),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            BridgeDiagramRow(connectionState = connectionState)
+
+            when (connectionState) {
+                is ConnectionUiState.NoDevice -> {
+                    Text(
+                        text = stringResource(R.string.empty_usb_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (connectionState.nonAdbDeviceCount > 0) {
+                        StatusCallout(
+                            icon = Icons.Rounded.WarningAmber,
+                            accentColor = statusColors.warning,
+                            containerColor = statusColors.warningContainer,
+                            title = stringResource(R.string.status_no_device),
+                            body = stringResource(
+                                R.string.non_adb_device_hint,
+                                connectionState.nonAdbDeviceCount,
+                            ),
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onScanUsb,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("scan_usb_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Usb,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = stringResource(R.string.action_scan_usb))
+                    }
+                }
+
+                is ConnectionUiState.PermissionRequired -> {
+                    Button(
+                        onClick = { onRequestPermission(connectionState.usbDevice) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Security,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = stringResource(R.string.action_request_permission))
+                    }
+                }
+
+                is ConnectionUiState.ReadyToConnect -> {
+                    Button(
+                        onClick = { onConnectUsb(connectionState.usbDevice) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Cable,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = stringResource(R.string.action_connect_adb))
+                    }
+                }
+
+                else -> {
+                    OutlinedButton(
+                        onClick = onScanUsb,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("scan_usb_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Usb,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = stringResource(R.string.action_scan_usb))
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun ConnectionUiState.usbDeviceOrNull(): UsbAdbDevice? = when (this) {
     is ConnectionUiState.PermissionRequired -> usbDevice
     is ConnectionUiState.ReadyToConnect -> usbDevice
     is ConnectionUiState.Connecting -> usbDevice

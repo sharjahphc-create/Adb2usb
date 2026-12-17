@@ -5,20 +5,26 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Article
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.Badge
@@ -27,18 +33,25 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,6 +64,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -75,6 +89,9 @@ private val NAV_DESTINATIONS = listOf(
     NavDestination(DroidBridgeTab.APPS, R.string.tab_apps, Icons.Rounded.Apps, "nav_tab_apps"),
     NavDestination(DroidBridgeTab.SHELL, R.string.tab_shell, Icons.Rounded.Terminal, "nav_tab_shell"),
 )
+
+private const val BRIDGE_MODE_THIS_PHONE = 0
+private const val BRIDGE_MODE_OTHER_PHONE = 1
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -128,9 +145,27 @@ fun DroidBridgeScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
-    var logExpanded by rememberSaveable { mutableStateOf(false) }
+    var showDebugLogSheet by rememberSaveable { mutableStateOf(false) }
     var showQrScanner by rememberSaveable { mutableStateOf(false) }
     var showSelfPairGuide by rememberSaveable { mutableStateOf(false) }
+    var bridgeMode by rememberSaveable { mutableIntStateOf(BRIDGE_MODE_THIS_PHONE) }
+
+    // Gently focus "Another Phone" when an OTG USB device is plugged in or connected.
+    LaunchedEffect(uiState.connectionState) {
+        when (val state = uiState.connectionState) {
+            is ConnectionUiState.PermissionRequired,
+            is ConnectionUiState.ReadyToConnect,
+            -> bridgeMode = BRIDGE_MODE_OTHER_PHONE
+            is ConnectionUiState.Connected -> {
+                bridgeMode = if (state.isSelfDevice) {
+                    BRIDGE_MODE_THIS_PHONE
+                } else {
+                    BRIDGE_MODE_OTHER_PHONE
+                }
+            }
+            else -> Unit
+        }
+    }
 
     val logCopiedMsg = stringResource(R.string.log_copied_toast)
     val resultCopiedMsg = stringResource(R.string.result_copied_toast)
@@ -157,8 +192,16 @@ fun DroidBridgeScreen(
         }
     }
 
+    val openOtherPhoneSetupAction: () -> Unit = {
+        bridgeMode = BRIDGE_MODE_OTHER_PHONE
+        onSelectTab(DroidBridgeTab.BRIDGE)
+    }
+
     val pendingQueueCount = uiState.sideloadQueue.count {
         it.status is QueueItemStatus.Pending || it.status is QueueItemStatus.Installing
+    }
+    val hasLogIssues = remember(uiState.logs) {
+        uiState.logs.any { it.level == AdbLogLevel.ERROR || it.level == AdbLogLevel.WARN }
     }
     val isConnected = uiState.connectionState is ConnectionUiState.Connected
 
@@ -191,6 +234,28 @@ fun DroidBridgeScreen(
                         titleContentColor = MaterialTheme.colorScheme.onBackground,
                     ),
                     actions = {
+                        if (!isWideLayout) {
+                            IconButton(
+                                onClick = { showDebugLogSheet = true },
+                                modifier = Modifier.testTag("top_debug_log_button"),
+                            ) {
+                                if (hasLogIssues) {
+                                    BadgedBox(badge = { Badge() }) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Article,
+                                            contentDescription = stringResource(R.string.cd_open_debug_log),
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Article,
+                                        contentDescription = stringResource(R.string.cd_open_debug_log),
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+                        }
                         IconButton(
                             onClick = onScanUsb,
                             modifier = Modifier.testTag("top_scan_usb_button"),
@@ -206,7 +271,9 @@ fun DroidBridgeScreen(
             },
             bottomBar = {
                 if (!isWideLayout) {
-                    NavigationBar {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
                         NAV_DESTINATIONS.forEach { dest ->
                             NavigationBarItem(
                                 selected = uiState.activeTab == dest.tab,
@@ -231,7 +298,9 @@ fun DroidBridgeScreen(
                     .padding(innerPadding),
             ) {
                 if (isWideLayout) {
-                    NavigationRail {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
                         NAV_DESTINATIONS.forEach { dest ->
                             NavigationRailItem(
                                 selected = uiState.activeTab == dest.tab,
@@ -259,9 +328,9 @@ fun DroidBridgeScreen(
                         DroidBridgeTab.BRIDGE -> {
                             BridgeTabContent(
                                 isWideLayout = isWideLayout,
+                                bridgeMode = bridgeMode,
+                                onBridgeModeChange = { bridgeMode = it },
                                 uiState = uiState,
-                                logExpanded = logExpanded,
-                                onToggleLogExpand = { logExpanded = !logExpanded },
                                 onRequestPermission = onRequestPermission,
                                 onConnectUsb = onConnectUsb,
                                 onReconnectWifi = { target -> onConnectWifi(target) },
@@ -282,6 +351,7 @@ fun DroidBridgeScreen(
                                 onOpenSelfPairGuide = { showSelfPairGuide = true },
                                 onStartSelfConnect = selfPairingActions.onConnectThisPhone,
                                 onOpenAppsTab = { onSelectTab(DroidBridgeTab.APPS) },
+                                onOpenShellTab = { onSelectTab(DroidBridgeTab.SHELL) },
                                 onCopyLogs = copyLogsAction,
                                 onClearLogs = onClearLogs,
                             )
@@ -305,6 +375,7 @@ fun DroidBridgeScreen(
                                 onToggleLocalSystemApps = onToggleLocalSystemApps,
                                 onRefreshLocalApps = onRefreshLocalApps,
                                 onEnqueueLocalApp = onEnqueueLocalApp,
+                                onConnectClick = openOtherPhoneSetupAction,
                                 modifier = Modifier
                                     .widthIn(max = 720.dp)
                                     .align(Alignment.TopCenter),
@@ -326,6 +397,8 @@ fun DroidBridgeScreen(
                                 onUninstall = onUninstallRemoteApp,
                                 debloaterActions = debloaterActions,
                                 adCleanerActions = adCleanerActions,
+                                onSetupThisPhone = { showSelfPairGuide = true },
+                                onConnectOtherPhone = openOtherPhoneSetupAction,
                                 modifier = Modifier
                                     .widthIn(max = 720.dp)
                                     .align(Alignment.TopCenter),
@@ -340,6 +413,8 @@ fun DroidBridgeScreen(
                                 onRunCommand = onRunShellCommand,
                                 onCopyHistory = copyShellAction,
                                 onClearHistory = onClearShellHistory,
+                                onSetupThisPhone = { showSelfPairGuide = true },
+                                onConnectOtherPhone = openOtherPhoneSetupAction,
                                 modifier = Modifier
                                     .widthIn(max = 840.dp)
                                     .align(Alignment.TopCenter),
@@ -347,6 +422,32 @@ fun DroidBridgeScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (showDebugLogSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showDebugLogSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            ) {
+                DebugLogPanel(
+                    logs = uiState.logs,
+                    isExpanded = true,
+                    showExpandToggle = false,
+                    onToggleExpand = {},
+                    onCopyLogs = copyLogsAction,
+                    onClearLogs = onClearLogs,
+                    fixedHeight = 420.dp,
+                )
             }
         }
     }
@@ -386,12 +487,13 @@ private fun NavTabIcon(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BridgeTabContent(
     isWideLayout: Boolean,
+    bridgeMode: Int,
+    onBridgeModeChange: (Int) -> Unit,
     uiState: DroidBridgeUiState,
-    logExpanded: Boolean,
-    onToggleLogExpand: () -> Unit,
     onRequestPermission: (UsbAdbDevice) -> Unit,
     onConnectUsb: (UsbAdbDevice) -> Unit,
     onReconnectWifi: (String) -> Unit,
@@ -412,38 +514,99 @@ private fun BridgeTabContent(
     onOpenSelfPairGuide: () -> Unit,
     onStartSelfConnect: () -> Unit,
     onOpenAppsTab: () -> Unit,
+    onOpenShellTab: () -> Unit,
     onCopyLogs: () -> Unit,
     onClearLogs: () -> Unit,
 ) {
-    if (isWideLayout) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(bottom = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+    val bridgeBody: @Composable (Modifier) -> Unit = { columnModifier ->
+        Column(
+            modifier = columnModifier
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Column(
+            BridgeHeroHeader(
+                connectionState = uiState.connectionState,
+                rsaKeyFingerprint = uiState.rsaKeyFingerprint,
+                onRequestPermission = onRequestPermission,
+                onConnectUsb = onConnectUsb,
+                onReconnectWifi = onReconnectWifi,
+                onCancelConnect = onCancelConnect,
+                onDisconnect = onDisconnect,
+                onScanUsb = onScanUsb,
+                onOpenAppsTab = onOpenAppsTab,
+            )
+
+            SingleChoiceSegmentedButtonRow(
                 modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .fillMaxWidth()
+                    .testTag("bridge_mode_switcher"),
             ) {
-                ConnectionPanel(
-                    connectionState = uiState.connectionState,
-                    rsaKeyFingerprint = uiState.rsaKeyFingerprint,
-                    onRequestPermission = onRequestPermission,
-                    onConnectUsb = onConnectUsb,
-                    onReconnectWifi = onReconnectWifi,
-                    onCancelConnect = onCancelConnect,
-                    onDisconnect = onDisconnect,
-                    onScanUsb = onScanUsb,
-                )
+                SegmentedButton(
+                    selected = bridgeMode == BRIDGE_MODE_THIS_PHONE,
+                    onClick = { onBridgeModeChange(BRIDGE_MODE_THIS_PHONE) },
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    icon = {},
+                    modifier = Modifier.testTag("bridge_mode_this_phone_button"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Smartphone,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.bridge_mode_this_phone),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                SegmentedButton(
+                    selected = bridgeMode == BRIDGE_MODE_OTHER_PHONE,
+                    onClick = { onBridgeModeChange(BRIDGE_MODE_OTHER_PHONE) },
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    icon = {},
+                    modifier = Modifier.testTag("bridge_mode_other_phone_button"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Usb,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.bridge_mode_other_phone),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            if (bridgeMode == BRIDGE_MODE_THIS_PHONE) {
                 SelfPairingPanel(
                     connectionState = uiState.connectionState,
                     selfPairing = uiState.selfPairing,
                     onOpenPairingGuide = onOpenSelfPairGuide,
                     onStartSelfConnect = onStartSelfConnect,
                     onOpenAppsTab = onOpenAppsTab,
+                    onOpenShellTab = onOpenShellTab,
+                )
+            } else {
+                UsbOtgPanel(
+                    connectionState = uiState.connectionState,
+                    onRequestPermission = onRequestPermission,
+                    onConnectUsb = onConnectUsb,
+                    onScanUsb = onScanUsb,
                 )
                 WirelessAdbPanel(
                     connectionState = uiState.connectionState,
@@ -461,6 +624,17 @@ private fun BridgeTabContent(
                     onRefreshDiscovery = onRefreshWirelessDiscovery,
                 )
             }
+        }
+    }
+
+    if (isWideLayout) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            bridgeBody(Modifier.weight(1f))
             DebugLogPanel(
                 logs = uiState.logs,
                 isExpanded = true,
@@ -475,57 +649,12 @@ private fun BridgeTabContent(
         }
     } else {
         Box(modifier = Modifier.fillMaxSize()) {
-            Column(
-                modifier = Modifier
+            bridgeBody(
+                Modifier
                     .fillMaxWidth()
                     .widthIn(max = 600.dp)
-                    .align(Alignment.TopCenter)
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                ConnectionPanel(
-                    connectionState = uiState.connectionState,
-                    rsaKeyFingerprint = uiState.rsaKeyFingerprint,
-                    onRequestPermission = onRequestPermission,
-                    onConnectUsb = onConnectUsb,
-                    onReconnectWifi = onReconnectWifi,
-                    onCancelConnect = onCancelConnect,
-                    onDisconnect = onDisconnect,
-                    onScanUsb = onScanUsb,
-                )
-                SelfPairingPanel(
-                    connectionState = uiState.connectionState,
-                    selfPairing = uiState.selfPairing,
-                    onOpenPairingGuide = onOpenSelfPairGuide,
-                    onStartSelfConnect = onStartSelfConnect,
-                    onOpenAppsTab = onOpenAppsTab,
-                )
-                WirelessAdbPanel(
-                    connectionState = uiState.connectionState,
-                    wirelessState = uiState.wirelessState,
-                    onIpChange = onWirelessIpChange,
-                    onPortChange = onWirelessPortChange,
-                    onPairingIpChange = onPairingIpChange,
-                    onPairingPortChange = onPairingPortChange,
-                    onPairingCodeChange = onPairingCodeChange,
-                    onOpenQrScanner = onOpenQrScanner,
-                    onSubmitManualPairing = onSubmitManualPairing,
-                    onSwitchUsbToWifi = onSwitchUsbToWifi,
-                    onConnectWifi = onConnectWifi,
-                    onConnectDiscovered = onConnectDiscoveredWireless,
-                    onRefreshDiscovery = onRefreshWirelessDiscovery,
-                )
-                DebugLogPanel(
-                    logs = uiState.logs,
-                    isExpanded = logExpanded,
-                    showExpandToggle = true,
-                    onToggleExpand = onToggleLogExpand,
-                    onCopyLogs = onCopyLogs,
-                    onClearLogs = onClearLogs,
-                    fixedHeight = if (logExpanded) 380.dp else 210.dp,
-                )
-            }
+                    .align(Alignment.TopCenter),
+            )
         }
     }
 }

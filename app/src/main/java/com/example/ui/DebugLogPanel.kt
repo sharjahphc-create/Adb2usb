@@ -186,7 +186,7 @@ fun DebugLogPanel(
                             AdbLogLevel.RX -> statusColors.consoleRx
                             AdbLogLevel.WARN -> statusColors.consoleWarn
                             AdbLogLevel.ERROR -> statusColors.consoleError
-                            AdbLogLevel.INFO -> statusColors.consoleText
+                            AdbLogLevel.INFO -> statusColors.consoleInfo
                         }
 
                         Text(

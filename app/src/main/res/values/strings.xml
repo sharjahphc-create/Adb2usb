@@ -270,4 +270,36 @@
     <string name="log_copied_toast">Debug log copied</string>
     <string name="result_copied_toast">Output copied</string>
     <string name="log_entries_count">%1$d lines</string>
+    <string name="cd_open_debug_log">Open protocol debug log</string>
+
+    <!-- Bridge Redesign: Mode Switcher & Hero Status -->
+    <string name="bridge_mode_this_phone">This Phone</string>
+    <string name="bridge_mode_other_phone">Another Phone</string>
+    <string name="bridge_hero_ready_title">Ready to connect</string>
+    <string name="bridge_hero_ready_subtitle">Clean this phone wirelessly, or connect another Android device by USB or Wi-Fi.</string>
+    <string name="bridge_hero_connected_self_title">Connected to This Phone</string>
+    <string name="bridge_hero_connected_other_title">Connected to %1$s</string>
+    <string name="bridge_hero_usb_attached_title">USB device detected</string>
+    <string name="bridge_hero_connecting_title">Connecting to %1$s…</string>
+    <string name="bridge_hero_details_toggle">Technical details</string>
+    <string name="section_usb_otg">USB OTG Cable</string>
+
+    <!-- This Phone Capabilities List -->
+    <string name="this_phone_tools_header">What you can do on this phone</string>
+    <string name="this_phone_tool_debloat_title">Safe Debloater</string>
+    <string name="this_phone_tool_debloat_desc">Disable or remove pre-installed bloatware with 1-tap restore.</string>
+    <string name="this_phone_tool_ads_title">Pop-Up Ad Cleaner</string>
+    <string name="this_phone_tool_ads_desc">Catch full-screen ad apps, revoke overlays, and enable AdGuard DNS.</string>
+    <string name="this_phone_tool_shell_title">App &amp; Shell Control</string>
+    <string name="this_phone_tool_shell_desc">Force-stop stubborn apps, clear data, or run live ADB commands.</string>
+
+    <!-- Actionable Disconnected Empty States -->
+    <string name="empty_action_setup_this_phone">Set up This Phone</string>
+    <string name="empty_action_connect_other_phone">Connect Another Phone</string>
+    <string name="empty_apps_subtitle">Pair this phone without a cable, or connect another device to block pop-up ads, clean bloatware, and manage apps.</string>
+    <string name="empty_shell_title">Connect to run ADB Shell</string>
+    <string name="empty_shell_subtitle">Pair this phone or attach another Android device to run live shell commands and diagnostics.</string>
+    <string name="sideload_disconnected_banner_title">No target phone connected yet</string>
+    <string name="sideload_disconnected_banner_body">Queue APKs now, or connect a phone when you are ready to install.</string>
+    <string name="action_connect_now">Connect</string>
 </resources>
