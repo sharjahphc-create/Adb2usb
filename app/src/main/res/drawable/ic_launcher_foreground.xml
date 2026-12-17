@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/droidbridge_icon_fg_1797451235912"
+        android:drawable="@drawable/droidbridge_switch_icon_1797485282007"
         android:gravity="center" />
 </layer-list>
